@@ -62,21 +62,21 @@ type ResponseStore interface {
 	Delete(ctx context.Context, id string) error
 }
 
-// MemoryStore linked-chain in-memory implementation. Each turn is stored
+// ChainStore is the linked-chain in-memory implementation. Each turn is stored
 // once; Get walks PreviousResponseID to materialize the rolled-up conversation.
-type MemoryStore struct {
+type ChainStore struct {
 	mu    sync.RWMutex
 	turns map[string]*StoredResponse
 }
 
-// NewMemoryStore returns an empty in-memory store.
-func NewMemoryStore() *MemoryStore {
-	return &MemoryStore{turns: make(map[string]*StoredResponse)}
+// NewChainStore returns an empty in-memory linked-chain store.
+func NewChainStore() *ChainStore {
+	return &ChainStore{turns: make(map[string]*StoredResponse)}
 }
 
 // Save inserts or replaces the turn. O(1).
 // Returns an error if r is nil or missing required fields (ID).
-func (s *MemoryStore) Save(_ context.Context, r *StoredResponse) error {
+func (s *ChainStore) Save(_ context.Context, r *StoredResponse) error {
 	if r == nil || r.ID == "" {
 		return errors.New("Failed to save response: missing ID")
 	}
@@ -92,7 +92,7 @@ func (s *MemoryStore) Save(_ context.Context, r *StoredResponse) error {
 // rolled-up conversation, with Items concatenating each turn's input then
 // output items oldest-first. Cost is K map lookups where K is conversation
 // depth.
-func (s *MemoryStore) Get(_ context.Context, id string) (*Conversation, error) {
+func (s *ChainStore) Get(_ context.Context, id string) (*Conversation, error) {
 	if id == "" {
 		return nil, nil
 	}
@@ -150,7 +150,7 @@ func (s *MemoryStore) Get(_ context.Context, id string) (*Conversation, error) {
 // Delete removes the turn with the given ID. Children with PreviousResponseID
 // pointing at this row are left dangling (Get on them will return
 // ErrBrokenChain). O(1).
-func (s *MemoryStore) Delete(_ context.Context, id string) error {
+func (s *ChainStore) Delete(_ context.Context, id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.turns[id]; !ok {

@@ -3,35 +3,32 @@
 package proxy
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/llm-d/llm-d-responses/pkg/common"
 	"github.com/llm-d/llm-d-responses/pkg/history"
 	"github.com/llm-d/llm-d-responses/pkg/store"
+	"github.com/llm-d/llm-d-responses/pkg/vllm"
 )
 
 // Proxy bundles the dependencies needed to handle a Responses API request.
 type Proxy struct {
-	Store       store.ResponseStore
-	VLLMBaseURL string
-	HTTPClient  *http.Client
-	Logger      logr.Logger
+	store  store.ResponseStore
+	vllm   *vllm.Client
+	logger logr.Logger
 }
 
-// New returns a Proxy with sensible defaults.
-func New(s store.ResponseStore, vllmBaseURL string, logger logr.Logger) *Proxy {
+// New returns a Proxy wired to the given store and vllm client.
+func New(s store.ResponseStore, v *vllm.Client, logger logr.Logger) *Proxy {
 	return &Proxy{
-		Store:       s,
-		VLLMBaseURL: vllmBaseURL,
-		HTTPClient:  &http.Client{Timeout: 0}, // no timeout: streams can be long
-		Logger:      logger,
+		store:  s,
+		vllm:   v,
+		logger: logger,
 	}
 }
 
@@ -80,19 +77,21 @@ func (c *CreateRequest) UnmarshalJSON(b []byte) error {
 // 4xx errors are written directly to w by this method.
 func (p *Proxy) HandleCreate(ctx context.Context, w http.ResponseWriter, req *CreateRequest) error {
 	if req.Model == "" {
-		writeJSONError(w, http.StatusBadRequest, "missing required field: model")
+		writeJSONError(w, common.NewJsonError(http.StatusBadRequest, "missing required field: model"))
 		return nil
 	}
 
-	conv, err := p.Store.Get(ctx, req.PreviousResponseID)
+	// MAYAB - add a shorter function that returns only latest response
+	conv, err := p.store.Get(ctx, req.PreviousResponseID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrBrokenChain) {
-			writeJSONError(w, http.StatusNotFound,
-				fmt.Sprintf("previous_response_id not found: %s", req.PreviousResponseID))
+			writeJSONError(w, common.NewJsonError(http.StatusNotFound,
+				fmt.Sprintf("previous_response_id not found: %s", req.PreviousResponseID)))
 			return nil
 		}
 		return err
 	}
+
 	var priorItems json.RawMessage
 	if conv != nil {
 		priorItems = conv.Items
@@ -102,32 +101,9 @@ func (p *Proxy) HandleCreate(ctx context.Context, w http.ResponseWriter, req *Cr
 		return err
 	}
 
-	upstreamBody, err := buildUpstreamBody(req.Raw, rebuiltInput)
+	vllmBody, err := buildVLLMBody(req.Raw, rebuiltInput)
 	if err != nil {
 		return err
-	}
-
-	upstreamReq, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		p.VLLMBaseURL+"/v1/responses", bytes.NewReader(upstreamBody))
-	if err != nil {
-		return fmt.Errorf("Failed to build upstream request: %w", err)
-	}
-	upstreamReq.Header.Set("Content-Type", "application/json")
-	upstreamReq.Header.Set("Accept", contentTypeFor(req.Stream))
-
-	resp, err := p.HTTPClient.Do(upstreamReq)
-	if err != nil {
-		writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("upstream connection failed: %v", err))
-		return nil
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode >= 400 {
-		// Pass error body through verbatim; do not store.
-		copyHeaders(w.Header(), resp.Header)
-		w.WriteHeader(resp.StatusCode)
-		_, _ = io.Copy(w, resp.Body)
-		return nil
 	}
 
 	turn := &store.StoredResponse{
@@ -136,39 +112,35 @@ func (p *Proxy) HandleCreate(ctx context.Context, w http.ResponseWriter, req *Cr
 		Model:              req.Model,
 	}
 
-	if req.Stream {
-		return p.pipeAndStore(ctx, w, resp, turn)
-	}
-	return p.bufferAndStore(ctx, w, resp, turn)
-}
-
-// bufferAndStore handles the non-streaming path: read the full body, save it,
-// then write it back to the client.
-func (p *Proxy) bufferAndStore(ctx context.Context, w http.ResponseWriter,
-	resp *http.Response, turn *store.StoredResponse) error {
-	body, err := io.ReadAll(resp.Body)
+	jsonErr, err := p.vllm.ProcessResponse(ctx, vllmBody, req.Stream, w, turn)
 	if err != nil {
-		return fmt.Errorf("Failed to read upstream response: %w", err)
+		// Distinguish transport errors (nothing written) from client-write
+		// errors (response was received but couldn't be delivered). Without
+		// a payload we have nothing useful to do beyond surfacing the error.
+		if jsonErr != nil {
+			writeJSONError(w, jsonErr)
+			return nil
+		}
+		p.logger.Error(err, "Failed to forward vllm response to client")
 	}
-	if err := finalizeTurnFromResponse(turn, body); err != nil {
-		p.Logger.Error(err, "Failed to finalize turn")
-	} else if err := p.Store.Save(ctx, turn); err != nil {
-		p.Logger.Error(err, "Failed to save response", "id", turn.ID)
+
+	if turn.ID == "" {
+		return nil
 	}
-	copyHeaders(w.Header(), resp.Header)
-	w.WriteHeader(resp.StatusCode)
-	_, err = w.Write(body)
-	return err
+	if err := p.store.Save(ctx, turn); err != nil {
+		p.logger.Error(err, "Failed to save response", "id", turn.ID)
+	}
+	return nil
 }
 
 // HandleGet writes the stored RawResponse for id, or a 404. The store returns
-// the full conversation; this handler writes back the raw upstream JSON of
-// the requested turn (the last entry) to preserve OpenAI Responses semantics.
+// the full conversation; this handler writes back the raw vllm JSON of the
+// requested turn (the last entry) to preserve OpenAI Responses semantics.
 func (p *Proxy) HandleGet(ctx context.Context, w http.ResponseWriter, id string) error {
-	conv, err := p.Store.Get(ctx, id)
+	conv, err := p.store.Get(ctx, id)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrBrokenChain) {
-			writeJSONError(w, http.StatusNotFound, fmt.Sprintf("response %q not found", id))
+			writeJSONError(w, common.NewJsonError(http.StatusNotFound, fmt.Sprintf("response %q not found", id)))
 			return nil
 		}
 		return err
@@ -193,10 +165,10 @@ func (p *Proxy) HandleGet(ctx context.Context, w http.ResponseWriter, id string)
 
 // HandleDelete removes id from the store, or returns a 404.
 func (p *Proxy) HandleDelete(ctx context.Context, w http.ResponseWriter, id string) error {
-	err := p.Store.Delete(ctx, id)
+	err := p.store.Delete(ctx, id)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			writeJSONError(w, http.StatusNotFound, fmt.Sprintf("response %q not found", id))
+			writeJSONError(w, common.NewJsonError(http.StatusNotFound, fmt.Sprintf("response %q not found", id)))
 			return nil
 		}
 		return err
@@ -207,9 +179,9 @@ func (p *Proxy) HandleDelete(ctx context.Context, w http.ResponseWriter, id stri
 	return err
 }
 
-// buildUpstreamBody clones req.Raw, replaces input with rebuilt items, and
-// strips previous_response_id and stored fields the upstream should not see.
-func buildUpstreamBody(raw map[string]json.RawMessage, rebuiltInput []byte) ([]byte, error) {
+// buildVLLMBody clones req.Raw, replaces input with rebuilt items, and
+// strips previous_response_id and stored fields vllm should not see.
+func buildVLLMBody(raw map[string]json.RawMessage, rebuiltInput []byte) ([]byte, error) {
 	out := make(map[string]json.RawMessage, len(raw)+1)
 	for k, v := range raw {
 		switch k {
@@ -221,7 +193,7 @@ func buildUpstreamBody(raw map[string]json.RawMessage, rebuiltInput []byte) ([]b
 	out["input"] = rebuiltInput
 	body, err := json.Marshal(out)
 	if err != nil {
-		return nil, fmt.Errorf("Failed to encode upstream body: %w", err)
+		return nil, fmt.Errorf("Failed to encode vllm body: %w", err)
 	}
 	return body, nil
 }
@@ -240,72 +212,14 @@ func normalizeForStore(raw json.RawMessage) []byte {
 	return b
 }
 
-// finalizeTurnFromResponse parses the vLLM response JSON and populates turn
-// fields from it (ID, CreatedAt, Status, Model, OutputItems, RawResponse).
-func finalizeTurnFromResponse(turn *store.StoredResponse, body []byte) error {
-	turn.RawResponse = append([]byte(nil), body...)
-	var parsed struct {
-		ID        string          `json:"id"`
-		CreatedAt int64           `json:"created_at"`
-		Status    string          `json:"status"`
-		Model     string          `json:"model"`
-		Output    json.RawMessage `json:"output"`
-	}
-	if err := json.Unmarshal(body, &parsed); err != nil {
-		return fmt.Errorf("Failed to parse upstream response: %w", err)
-	}
-	if parsed.ID == "" {
-		return errors.New("Failed to parse upstream response: missing id")
-	}
-	turn.ID = parsed.ID
-	turn.CreatedAt = parsed.CreatedAt
-	if turn.CreatedAt == 0 {
-		turn.CreatedAt = time.Now().Unix()
-	}
-	if parsed.Status != "" {
-		turn.Status = parsed.Status
-	} else {
-		turn.Status = "completed"
-	}
-	if parsed.Model != "" {
-		turn.Model = parsed.Model
-	}
-	if len(parsed.Output) > 0 {
-		turn.OutputItems = append([]byte(nil), parsed.Output...)
-	} else {
-		turn.OutputItems = []byte("[]")
-	}
-	return nil
-}
-
-func contentTypeFor(stream bool) string {
-	if stream {
-		return "text/event-stream"
-	}
-	return "application/json"
-}
-
-func copyHeaders(dst, src http.Header) {
-	for k, vs := range src {
-		// Skip hop-by-hop headers; let net/http manage transfer encoding.
-		switch k {
-		case "Connection", "Transfer-Encoding", "Keep-Alive", "Trailer", "Upgrade":
-			continue
-		}
-		for _, v := range vs {
-			dst.Add(k, v)
-		}
-	}
-}
-
-func writeJSONError(w http.ResponseWriter, code int, msg string) {
+func writeJSONError(w http.ResponseWriter, jsonErr *common.JsonError) {
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(code)
+	w.WriteHeader(jsonErr.Code)
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"error": map[string]any{
-			"message": msg,
-			"type":    http.StatusText(code),
-			"code":    code,
+			"message": jsonErr.Message,
+			"type":    http.StatusText(jsonErr.Code),
+			"code":    jsonErr.Code,
 		},
 	})
 }

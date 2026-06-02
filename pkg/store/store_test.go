@@ -16,9 +16,9 @@ func mustSave(t *testing.T, s store.ResponseStore, r *store.StoredResponse) {
 	}
 }
 
-func TestMemoryStoreSaveGetDelete(t *testing.T) {
+func TestChainStoreSaveGetDelete(t *testing.T) {
 	ctx := context.Background()
-	s := store.NewMemoryStore()
+	s := store.NewChainStore()
 
 	mustSave(t, s, &store.StoredResponse{
 		ID:          "resp_1",
@@ -56,15 +56,15 @@ func TestMemoryStoreSaveGetDelete(t *testing.T) {
 	}
 }
 
-func TestMemoryStoreSaveRejectsEmptyID(t *testing.T) {
-	s := store.NewMemoryStore()
+func TestChainStoreSaveRejectsEmptyID(t *testing.T) {
+	s := store.NewChainStore()
 	if err := s.Save(context.Background(), &store.StoredResponse{}); err == nil {
 		t.Fatalf("expected error for empty ID")
 	}
 }
 
-func TestMemoryStoreGetEmptyID(t *testing.T) {
-	s := store.NewMemoryStore()
+func TestChainStoreGetEmptyID(t *testing.T) {
+	s := store.NewChainStore()
 	conv, err := s.Get(context.Background(), "")
 	if err != nil {
 		t.Fatalf("Get(\"\"): %v", err)
@@ -74,9 +74,9 @@ func TestMemoryStoreGetEmptyID(t *testing.T) {
 	}
 }
 
-func TestMemoryStoreGetWalksChainOldestFirst(t *testing.T) {
+func TestChainStoreGetWalksChainOldestFirst(t *testing.T) {
 	ctx := context.Background()
-	s := store.NewMemoryStore()
+	s := store.NewChainStore()
 	mustSave(t, s, &store.StoredResponse{ID: "r1",
 		InputItems: []byte(`[{"i":1}]`), OutputItems: []byte(`[{"o":1}]`)})
 	mustSave(t, s, &store.StoredResponse{ID: "r2", PreviousResponseID: "r1",
@@ -110,8 +110,8 @@ func TestMemoryStoreGetWalksChainOldestFirst(t *testing.T) {
 	}
 }
 
-func TestMemoryStoreGetBrokenChain(t *testing.T) {
-	s := store.NewMemoryStore()
+func TestChainStoreGetBrokenChain(t *testing.T) {
+	s := store.NewChainStore()
 	mustSave(t, s, &store.StoredResponse{ID: "r2", PreviousResponseID: "missing"})
 	_, err := s.Get(context.Background(), "r2")
 	if !errors.Is(err, store.ErrBrokenChain) {

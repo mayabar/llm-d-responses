@@ -16,6 +16,7 @@ import (
 	"github.com/llm-d/llm-d-responses/pkg/api"
 	"github.com/llm-d/llm-d-responses/pkg/proxy"
 	"github.com/llm-d/llm-d-responses/pkg/store"
+	"github.com/llm-d/llm-d-responses/pkg/vllm"
 )
 
 // fakeVLLM is a minimal stand-in for vLLM's /v1/responses endpoint.
@@ -38,15 +39,16 @@ func (f *fakeVLLM) handler(t *testing.T) http.Handler {
 
 		stream, _ := req["stream"].(bool)
 		id := fmt.Sprintf("resp_%d", f.idSeq.Add(1))
-		respObj := map[string]any{
-			"id":         id,
-			"object":     "response",
-			"status":     "completed",
-			"created_at": 1700000000,
-			"model":      req["model"],
-			"output": []map[string]any{
-				{"type": "message", "role": "assistant", "content": fmt.Sprintf("answer-%s", id)},
-			},
+		model, _ := req["model"].(string)
+		output, _ := json.Marshal([]map[string]any{
+			{"type": "message", "role": "assistant", "content": fmt.Sprintf("answer-%s", id)},
+		})
+		respObj := vllm.ResponsePayload{
+			ID:        id,
+			CreatedAt: 1700000000,
+			Status:    "completed",
+			Model:     model,
+			Output:    output,
 		}
 
 		if stream {
@@ -67,15 +69,15 @@ func (f *fakeVLLM) handler(t *testing.T) http.Handler {
 	})
 }
 
-func newTestServer(t *testing.T) (*httptest.Server, *fakeVLLM, *store.MemoryStore) {
+func newTestServer(t *testing.T) (*httptest.Server, *fakeVLLM, *store.ChainStore) {
 	t.Helper()
 	fake := &fakeVLLM{}
-	upstream := httptest.NewServer(fake.handler(t))
-	t.Cleanup(upstream.Close)
+	vllmServer := httptest.NewServer(fake.handler(t))
+	t.Cleanup(vllmServer.Close)
 
-	mem := store.NewMemoryStore()
+	mem := store.NewChainStore()
 	logger := logr.Discard()
-	p := proxy.New(mem, upstream.URL, logger)
+	p := proxy.New(mem, vllm.New(vllmServer.URL, nil, logger), logger)
 	srv := httptest.NewServer(api.NewServer(p, logger).Handler())
 	t.Cleanup(srv.Close)
 	return srv, fake, mem
@@ -118,15 +120,15 @@ func TestPostFirstTurnNonStreaming(t *testing.T) {
 
 	// vLLM saw the call without previous_response_id, with input as an array.
 	if len(fake.requests) != 1 {
-		t.Fatalf("want 1 upstream call, got %d", len(fake.requests))
+		t.Fatalf("want 1 vllm call, got %d", len(fake.requests))
 	}
 	req := fake.requests[0]
 	if _, has := req["previous_response_id"]; has {
-		t.Fatalf("upstream should not see previous_response_id, got %+v", req)
+		t.Fatalf("vllm should not see previous_response_id, got %+v", req)
 	}
 	arr, ok := req["input"].([]any)
 	if !ok {
-		t.Fatalf("upstream input should be array, got %T", req["input"])
+		t.Fatalf("vllm input should be array, got %T", req["input"])
 	}
 	if len(arr) != 1 {
 		t.Fatalf("want 1 input item, got %d", len(arr))
@@ -158,11 +160,11 @@ func TestPostContinuationReconstructsHistory(t *testing.T) {
 	}
 
 	if len(fake.requests) != 2 {
-		t.Fatalf("want 2 upstream calls, got %d", len(fake.requests))
+		t.Fatalf("want 2 vllm calls, got %d", len(fake.requests))
 	}
 	second := fake.requests[1]
 	if _, has := second["previous_response_id"]; has {
-		t.Fatalf("turn 2 upstream call should omit previous_response_id, got %+v", second)
+		t.Fatalf("turn 2 vllm call should omit previous_response_id, got %+v", second)
 	}
 	arr, ok := second["input"].([]any)
 	if !ok {
@@ -298,10 +300,10 @@ func TestStreamingTwoTurnConversation(t *testing.T) {
 	}
 
 	if len(fake.requests) != 2 {
-		t.Fatalf("want 2 upstream calls, got %d", len(fake.requests))
+		t.Fatalf("want 2 vllm calls, got %d", len(fake.requests))
 	}
 	arr, ok := fake.requests[1]["input"].([]any)
 	if !ok || len(arr) != 3 {
-		t.Fatalf("turn 2 upstream input should have 3 items, got %v", fake.requests[1]["input"])
+		t.Fatalf("turn 2 vllm input should have 3 items, got %v", fake.requests[1]["input"])
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/llm-d/llm-d-responses/pkg/config"
 	"github.com/llm-d/llm-d-responses/pkg/proxy"
 	"github.com/llm-d/llm-d-responses/pkg/store"
+	"github.com/llm-d/llm-d-responses/pkg/vllm"
 )
 
 func main() {
@@ -28,8 +29,9 @@ func main() {
 		stdLogger.Fatalf("%v", err)
 	}
 
-	memStore := store.NewMemoryStore()
-	p := proxy.New(memStore, cfg.VLLMBaseURL, logger)
+	chainStore := store.NewChainStore()
+	vllmClient := vllm.New(cfg.VLLMBaseURL, nil, logger)
+	p := proxy.New(chainStore, vllmClient, logger)
 	srv := api.NewServer(p, logger)
 
 	httpSrv := &http.Server{

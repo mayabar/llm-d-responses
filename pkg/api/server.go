@@ -14,13 +14,13 @@ import (
 // Server holds the routing state. It is a plain http.Handler so it can be
 // embedded in any net/http server.
 type Server struct {
-	Proxy  *proxy.Proxy
-	Logger logr.Logger
+	proxy  *proxy.Proxy
+	logger logr.Logger
 }
 
 // NewServer constructs a Server.
 func NewServer(p *proxy.Proxy, logger logr.Logger) *Server {
-	return &Server{Proxy: p, Logger: logger}
+	return &Server{proxy: p, logger: logger}
 }
 
 // Handler returns an http.Handler that dispatches /v1/responses requests.
@@ -51,8 +51,8 @@ func (s *Server) handleResponsesCollection(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "invalid JSON: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	if err := s.Proxy.HandleCreate(r.Context(), w, &req); err != nil {
-		s.Logger.Error(err, "Failed to handle POST /v1/responses")
+	if err := s.proxy.HandleCreate(r.Context(), w, &req); err != nil {
+		s.logger.Error(err, "Failed to handle POST /v1/responses")
 		// Headers may already be sent on streaming path; only write 500 if not.
 		// http.ResponseWriter offers no public "headers sent" check, so we trust
 		// the proxy to have written something. As a fallback, attempt the error
@@ -69,13 +69,39 @@ func (s *Server) handleResponseItem(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodGet:
-		if err := s.Proxy.HandleGet(r.Context(), w, id); err != nil {
-			s.Logger.Error(err, "Failed to handle GET /v1/responses/<id>", "id", id)
+		// MAYAB - check if get for a specific response returns only the last llm response
+		// like:
+		// 		{
+		//   "id": "1111",
+		//   "object": "response",
+		//   "status": "completed",
+		//   "model": "gpt-4.5-preview",
+		//   "output": [
+		//     {
+		//       "type": "message",
+		//       "role": "assistant",
+		//       "content": [
+		//         {
+		//           "type": "output_text",
+		//           "text": "a1"
+		//         }
+		//       ]
+		//     }
+		//   ],
+		//   "usage": {
+		//     "input_tokens": 15,
+		//     "output_tokens": 20,
+		//     "total_tokens": 35
+		//   }
+		// }
+		if err := s.proxy.HandleGet(r.Context(), w, id); err != nil {
+			s.logger.Error(err, "Failed to handle GET /v1/responses/<id>", "id", id)
 			http.Error(w, "internal error", http.StatusInternalServerError)
 		}
 	case http.MethodDelete:
-		if err := s.Proxy.HandleDelete(r.Context(), w, id); err != nil {
-			s.Logger.Error(err, "Failed to handle DELETE /v1/responses/<id>", "id", id)
+		// MAYAB make sure that is behaves OK
+		if err := s.proxy.HandleDelete(r.Context(), w, id); err != nil {
+			s.logger.Error(err, "Failed to handle DELETE /v1/responses/<id>", "id", id)
 			http.Error(w, "internal error", http.StatusInternalServerError)
 		}
 	default:
@@ -89,7 +115,7 @@ func (s *Server) requestLog(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(sw, r)
-		s.Logger.Info("Request completed", "method", r.Method, "path", r.URL.Path, "status", sw.status)
+		s.logger.Info("Request completed", "method", r.Method, "path", r.URL.Path, "status", sw.status)
 	})
 }
 
@@ -98,7 +124,7 @@ func (s *Server) recover(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if rec := recover(); rec != nil {
-				s.Logger.Error(nil, "Failed to serve %s %s: panic: %v", r.Method, r.URL.Path, rec)
+				s.logger.Error(nil, "Failed to serve %s %s: panic: %v", r.Method, r.URL.Path, rec)
 				http.Error(w, "internal error", http.StatusInternalServerError)
 			}
 		}()
