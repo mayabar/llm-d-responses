@@ -11,20 +11,19 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/llm-d/llm-d-responses/pkg/common"
-	"github.com/llm-d/llm-d-responses/pkg/history"
 	"github.com/llm-d/llm-d-responses/pkg/store"
 	"github.com/llm-d/llm-d-responses/pkg/vllm"
 )
 
 // Proxy bundles the dependencies needed to handle a Responses API request.
 type Proxy struct {
-	store  store.ResponseStore
+	store  store.Store
 	vllm   *vllm.Client
 	logger logr.Logger
 }
 
 // New returns a Proxy wired to the given store and vllm client.
-func New(s store.ResponseStore, v *vllm.Client, logger logr.Logger) *Proxy {
+func New(s store.Store, v *vllm.Client, logger logr.Logger) *Proxy {
 	return &Proxy{
 		store:  s,
 		vllm:   v,
@@ -32,103 +31,66 @@ func New(s store.ResponseStore, v *vllm.Client, logger logr.Logger) *Proxy {
 	}
 }
 
-// CreateRequest is the subset of the OpenAI Responses request body the proxy
-// inspects. Unknown fields are preserved via the Raw field so they pass through
-// to vLLM unchanged.
-type CreateRequest struct {
-	Model              string          `json:"model"`
-	Input              json.RawMessage `json:"input,omitempty"`
-	PreviousResponseID string          `json:"previous_response_id,omitempty"`
-	Stream             bool            `json:"stream,omitempty"`
-	// Raw holds the full original request for round-tripping unknown fields.
-	Raw map[string]json.RawMessage `json:"-"`
-}
-
-// UnmarshalJSON populates both the typed fields and the Raw map.
-func (c *CreateRequest) UnmarshalJSON(b []byte) error {
-	raw := make(map[string]json.RawMessage)
-	if err := json.Unmarshal(b, &raw); err != nil {
-		return err
-	}
-	c.Raw = raw
-	if v, ok := raw["model"]; ok {
-		if err := json.Unmarshal(v, &c.Model); err != nil {
-			return fmt.Errorf("Failed to parse model: %w", err)
-		}
-	}
-	if v, ok := raw["input"]; ok {
-		c.Input = v
-	}
-	if v, ok := raw["previous_response_id"]; ok {
-		if err := json.Unmarshal(v, &c.PreviousResponseID); err != nil {
-			return fmt.Errorf("Failed to parse previous_response_id: %w", err)
-		}
-	}
-	if v, ok := raw["stream"]; ok {
-		if err := json.Unmarshal(v, &c.Stream); err != nil {
-			return fmt.Errorf("Failed to parse stream: %w", err)
-		}
-	}
-	return nil
-}
-
 // HandleCreate executes a POST /v1/responses request. It writes the response
 // body and headers to w. Errors returned here are 5xx-class; client-visible
 // 4xx errors are written directly to w by this method.
-func (p *Proxy) HandleCreate(ctx context.Context, w http.ResponseWriter, req *CreateRequest) error {
+func (p *Proxy) HandleCreate(ctx context.Context, w http.ResponseWriter, req *common.CreateRequest) error {
 	if req.Model == "" {
 		writeJSONError(w, common.NewJsonError(http.StatusBadRequest, "missing required field: model"))
 		return nil
 	}
 
-	// MAYAB - add a shorter function that returns only latest response
-	conv, err := p.store.Get(ctx, req.PreviousResponseID)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrBrokenChain) {
-			writeJSONError(w, common.NewJsonError(http.StatusNotFound,
-				fmt.Sprintf("previous_response_id not found: %s", req.PreviousResponseID)))
-			return nil
+	// 1. Pull prior conversation items (empty for a new conversation)
+	var priorItems []json.RawMessage
+	var err error
+
+	if req.PreviousResponseID != "" {
+		priorItems, err = p.store.Get(ctx, req.PreviousResponseID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrBrokenChain) {
+				writeJSONError(w, common.NewJsonError(http.StatusNotFound,
+					fmt.Sprintf("previous_response_id not found: %s", req.PreviousResponseID)))
+				return nil
+			}
+			return err
 		}
-		return err
 	}
 
-	var priorItems json.RawMessage
-	if conv != nil {
-		priorItems = conv.Items
-	}
-	rebuiltInput, err := history.BuildInputItems(priorItems, req.Input)
+	// 2. Combine prior items with the current turn's input
+	rebuiltInput := make([]json.RawMessage, 0, len(priorItems)+len(req.Input))
+	rebuiltInput = append(rebuiltInput, priorItems...)
+	rebuiltInput = append(rebuiltInput, req.Input...)
+
+	// 3. Build the body to forward to vllm: clone req.Raw, swap input, drop
+	// fields vllm should not see.
+	// MAYA - consider to move this to vllm
+	vllmRequestBody, err := buildVLLMBody(req.Raw, rebuiltInput)
 	if err != nil {
 		return err
 	}
 
-	vllmBody, err := buildVLLMBody(req.Raw, rebuiltInput)
+	// 4. Forward to vllm. The client fills `resp` from the vllm response so we
+	// can persist the turn after a successful round-trip.
+	// MAYA HandleResponses - return CreateResponse instead of filling the given object
+	openaiResp, jsonErr, err := p.vllm.HandleResponses(ctx, vllmRequestBody, req.Stream, w)
 	if err != nil {
-		return err
-	}
-
-	turn := &store.StoredResponse{
-		PreviousResponseID: req.PreviousResponseID,
-		InputItems:         normalizeForStore(req.Input),
-		Model:              req.Model,
-	}
-
-	jsonErr, err := p.vllm.ProcessResponse(ctx, vllmBody, req.Stream, w, turn)
-	if err != nil {
-		// Distinguish transport errors (nothing written) from client-write
-		// errors (response was received but couldn't be delivered). Without
-		// a payload we have nothing useful to do beyond surfacing the error.
 		if jsonErr != nil {
 			writeJSONError(w, jsonErr)
 			return nil
 		}
+		// Response was received but couldn't be delivered to the client;
+		// nothing actionable here beyond logging.
 		p.logger.Error(err, "Failed to forward vllm response to client")
-	}
-
-	if turn.ID == "" {
 		return nil
 	}
-	if err := p.store.Save(ctx, turn); err != nil {
-		p.logger.Error(err, "Failed to save response", "id", turn.ID)
+
+	// 5. Persist the turn. Skip if vllm didn't yield a usable id (error path
+	// that didn't surface as an error).
+	if openaiResp.ID == "" {
+		return nil
+	}
+	if err := p.store.Save(ctx, req, openaiResp); err != nil {
+		p.logger.Error(err, "Failed to save response", "id", openaiResp.ID)
 	}
 	return nil
 }
@@ -137,7 +99,7 @@ func (p *Proxy) HandleCreate(ctx context.Context, w http.ResponseWriter, req *Cr
 // the full conversation; this handler writes back the raw vllm JSON of the
 // requested turn (the last entry) to preserve OpenAI Responses semantics.
 func (p *Proxy) HandleGet(ctx context.Context, w http.ResponseWriter, id string) error {
-	conv, err := p.store.Get(ctx, id)
+	output, err := p.store.GetLatestResponse(ctx, id)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrBrokenChain) {
 			writeJSONError(w, common.NewJsonError(http.StatusNotFound, fmt.Sprintf("response %q not found", id)))
@@ -145,22 +107,16 @@ func (p *Proxy) HandleGet(ctx context.Context, w http.ResponseWriter, id string)
 		}
 		return err
 	}
+
+	resp := common.GetResponse{
+		ID:     id,
+		Object: "response",
+		Status: "completed",
+		Output: output,
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	if len(conv.RawResponse) > 0 {
-		_, err = w.Write(conv.RawResponse)
-		return err
-	}
-	// Fallback: synthesize a minimal object if we somehow stored only metadata.
-	out := map[string]any{
-		"id":                   conv.ID,
-		"object":               "response",
-		"status":               conv.Status,
-		"model":                conv.Model,
-		"created_at":           conv.CreatedAt,
-		"previous_response_id": conv.PreviousResponseID,
-	}
-	return json.NewEncoder(w).Encode(out)
+	return json.NewEncoder(w).Encode(resp)
 }
 
 // HandleDelete removes id from the store, or returns a 404.
@@ -181,35 +137,27 @@ func (p *Proxy) HandleDelete(ctx context.Context, w http.ResponseWriter, id stri
 
 // buildVLLMBody clones req.Raw, replaces input with rebuilt items, and
 // strips previous_response_id and stored fields vllm should not see.
-func buildVLLMBody(raw map[string]json.RawMessage, rebuiltInput []byte) ([]byte, error) {
+func buildVLLMBody(raw map[string]json.RawMessage, rebuiltInput []json.RawMessage) ([]byte, error) {
 	out := make(map[string]json.RawMessage, len(raw)+1)
 	for k, v := range raw {
+		// skip fields that vLLM doesn't need or shouldn't see
 		switch k {
 		case "previous_response_id", "store":
 			continue
 		}
 		out[k] = v
 	}
-	out["input"] = rebuiltInput
+	// override the input field to contain the conversation history and the current turn's input
+	inputJSON, err := json.Marshal(rebuiltInput)
+	if err != nil {
+		return nil, fmt.Errorf("failed to encode input: %w", err)
+	}
+	out["input"] = json.RawMessage(inputJSON)
 	body, err := json.Marshal(out)
 	if err != nil {
 		return nil, fmt.Errorf("Failed to encode vllm body: %w", err)
 	}
 	return body, nil
-}
-
-// normalizeForStore returns the JSON array of input items to persist for this
-// turn. Strings are wrapped into a one-message array.
-func normalizeForStore(raw json.RawMessage) []byte {
-	items, err := history.NormalizeInput(raw)
-	if err != nil || len(items) == 0 {
-		return []byte("[]")
-	}
-	b, err := json.Marshal(items)
-	if err != nil {
-		return []byte("[]")
-	}
-	return b
 }
 
 func writeJSONError(w http.ResponseWriter, jsonErr *common.JsonError) {

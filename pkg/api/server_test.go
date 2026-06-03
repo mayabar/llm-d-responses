@@ -14,6 +14,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/llm-d/llm-d-responses/pkg/api"
+	"github.com/llm-d/llm-d-responses/pkg/common"
 	"github.com/llm-d/llm-d-responses/pkg/proxy"
 	"github.com/llm-d/llm-d-responses/pkg/store"
 	"github.com/llm-d/llm-d-responses/pkg/vllm"
@@ -40,10 +41,11 @@ func (f *fakeVLLM) handler(t *testing.T) http.Handler {
 		stream, _ := req["stream"].(bool)
 		id := fmt.Sprintf("resp_%d", f.idSeq.Add(1))
 		model, _ := req["model"].(string)
-		output, _ := json.Marshal([]map[string]any{
+		elem, _ := json.Marshal([]map[string]any{
 			{"type": "message", "role": "assistant", "content": fmt.Sprintf("answer-%s", id)},
 		})
-		respObj := vllm.ResponsePayload{
+		output := []json.RawMessage{json.RawMessage(elem)}
+		respObj := common.CreateResponse{
 			ID:        id,
 			CreatedAt: 1700000000,
 			Status:    "completed",
@@ -69,14 +71,14 @@ func (f *fakeVLLM) handler(t *testing.T) http.Handler {
 	})
 }
 
-func newTestServer(t *testing.T) (*httptest.Server, *fakeVLLM, *store.ChainStore) {
+func newTestServer(t *testing.T) (*httptest.Server, *fakeVLLM, store.Store) {
 	t.Helper()
 	fake := &fakeVLLM{}
 	vllmServer := httptest.NewServer(fake.handler(t))
 	t.Cleanup(vllmServer.Close)
 
-	mem := store.NewChainStore()
 	logger := logr.Discard()
+	mem := store.NewChainInMemoryStore(logger)
 	p := proxy.New(mem, vllm.New(vllmServer.URL, nil, logger), logger)
 	srv := httptest.NewServer(api.NewServer(p, logger).Handler())
 	t.Cleanup(srv.Close)

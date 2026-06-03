@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/go-logr/logr"
+	"github.com/llm-d/llm-d-responses/pkg/common"
 	"github.com/llm-d/llm-d-responses/pkg/proxy"
 )
 
@@ -46,7 +47,7 @@ func (s *Server) handleResponsesCollection(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "failed to read request body", http.StatusBadRequest)
 		return
 	}
-	var req proxy.CreateRequest
+	var req common.CreateRequest
 	if err := json.Unmarshal(body, &req); err != nil {
 		http.Error(w, "invalid JSON: "+err.Error(), http.StatusBadRequest)
 		return

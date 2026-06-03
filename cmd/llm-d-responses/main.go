@@ -29,7 +29,12 @@ func main() {
 		stdLogger.Fatalf("%v", err)
 	}
 
-	chainStore := store.NewChainStore()
+	var chainStore store.Store
+	if cfg.Mode == config.ModeSnapshot {
+		chainStore = store.NewSnapshotInMemoryStore(logger)
+	} else {
+		chainStore = store.NewChainInMemoryStore(logger)
+	}
 	vllmClient := vllm.New(cfg.VLLMBaseURL, nil, logger)
 	p := proxy.New(chainStore, vllmClient, logger)
 	srv := api.NewServer(p, logger)

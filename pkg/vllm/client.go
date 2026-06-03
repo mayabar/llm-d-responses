@@ -15,11 +15,9 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/llm-d/llm-d-responses/pkg/common"
-	"github.com/llm-d/llm-d-responses/pkg/store"
 )
 
 // Client posts request bodies to a vLLM-compatible /v1/responses endpoint and
@@ -50,40 +48,43 @@ func New(baseURL string, httpClient *http.Client, logger logr.Logger) *Client {
 // Returns a non-nil error for any other failure during processing — including
 // client-write failures after vLLM responded successfully — for the caller to
 // log; in that case w may already be partially written.
-func (c *Client) ProcessResponse(ctx context.Context, body []byte, stream bool, w http.ResponseWriter, turn *store.StoredResponse) (*common.JsonError, error) {
+func (c *Client) HandleResponses(ctx context.Context, requestBody []byte, stream bool,
+	w http.ResponseWriter) (*common.CreateResponse, *common.JsonError, error) {
 	accept := "application/json"
 	if stream {
 		accept = "text/event-stream"
 	}
 
+	c.logger.Info("Request sent to vLLM", "body", string(requestBody))
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		c.baseURL+"/v1/responses", bytes.NewReader(body))
+		c.baseURL+"/v1/responses", bytes.NewReader(requestBody))
 	if err != nil {
-		return nil, fmt.Errorf("Failed to build vllm request: %w", err)
+		return nil, nil, fmt.Errorf("Failed to build vllm request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", accept)
 
-	resp, err := c.httpClient.Do(req)
+	httpResp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	defer resp.Body.Close()
+	defer httpResp.Body.Close()
 
-	if resp.StatusCode >= 400 {
-		copyHeaders(w.Header(), resp.Header)
-		w.WriteHeader(resp.StatusCode)
-		_, _ = io.Copy(w, resp.Body)
-		return nil, nil
+	if httpResp.StatusCode >= 400 {
+		copyHeaders(w.Header(), httpResp.Header)
+		w.WriteHeader(httpResp.StatusCode)
+		_, _ = io.Copy(w, httpResp.Body)
+		return nil, nil, nil
 	}
 
 	var payload []byte
 	var failed bool
 
 	if stream {
-		payload, failed, err = c.pipeStream(w, resp)
+		payload, failed, err = c.pipeStream(w, httpResp)
 	} else {
-		payload, failed, err = c.bufferResponse(w, resp)
+		payload, failed, err = c.bufferResponse(w, httpResp)
 	}
 
 	if err != nil {
@@ -95,25 +96,27 @@ func (c *Client) ProcessResponse(ctx context.Context, body []byte, stream bool, 
 		if len(payload) == 0 {
 			jsonError = common.NewJsonError(http.StatusBadGateway, fmt.Sprintf("vllm connection failed: %v", err))
 		}
-		return jsonError, err
+		return nil, jsonError, err
 	}
 
 	if len(payload) == 0 {
 		// vLLM HTTP error was forwarded, or stream ended without a
 		// terminal event — nothing to persist.
-		return nil, nil
-	}
-	if failed {
-		turn.Status = "failed"
+		return nil, nil, nil
 	}
 
-	// Finalize the turn with fields from the vLLM response
-	if err := c.finalizeTurn(turn, payload); err != nil {
-		c.logger.Error(err, "Failed to finalize turn")
-		return nil, err
+	var openaiResp common.CreateResponse
+	if err := json.Unmarshal(payload, &openaiResp); err != nil {
+		return nil, nil, fmt.Errorf("Failed to parse vllm response: %w", err)
+	}
+	if openaiResp.ID == "" {
+		return nil, nil, errors.New("Failed to parse vllm response: missing id")
+	}
+	if failed && openaiResp.Status == "" {
+		openaiResp.Status = "failed"
 	}
 
-	return nil, nil
+	return &openaiResp, nil, nil
 }
 
 // bufferResponse reads the full vllm response, writes it back to w, and
@@ -188,48 +191,6 @@ func (c *Client) pipeStream(w http.ResponseWriter, resp *http.Response) ([]byte,
 	default:
 		return nil, false, nil
 	}
-}
-
-// ResponsePayload is the subset of the vLLM /v1/responses JSON that the proxy
-// reads to populate a stored turn.
-type ResponsePayload struct {
-	ID        string          `json:"id"`
-	CreatedAt int64           `json:"created_at"`
-	Status    string          `json:"status"`
-	Model     string          `json:"model"`
-	Output    json.RawMessage `json:"output"`
-}
-
-// finalizeTurn parses the vLLM response JSON and populates turn fields from
-// it (ID, CreatedAt, Status, Model, OutputItems, RawResponse).
-func (c *Client) finalizeTurn(turn *store.StoredResponse, body []byte) error {
-	turn.RawResponse = append([]byte(nil), body...)
-	var parsed ResponsePayload
-	if err := json.Unmarshal(body, &parsed); err != nil {
-		return fmt.Errorf("Failed to parse vllm response: %w", err)
-	}
-	if parsed.ID == "" {
-		return errors.New("Failed to parse vllm response: missing id")
-	}
-	turn.ID = parsed.ID
-	turn.CreatedAt = parsed.CreatedAt
-	if turn.CreatedAt == 0 {
-		turn.CreatedAt = time.Now().Unix()
-	}
-	if parsed.Status != "" {
-		turn.Status = parsed.Status
-	} else {
-		turn.Status = "completed"
-	}
-	if parsed.Model != "" {
-		turn.Model = parsed.Model
-	}
-	if len(parsed.Output) > 0 {
-		turn.OutputItems = append([]byte(nil), parsed.Output...)
-	} else {
-		turn.OutputItems = []byte("[]")
-	}
-	return nil
 }
 
 // copyHeaders copies non-hop-by-hop headers from src to dst.

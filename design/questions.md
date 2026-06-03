@@ -1,0 +1,2 @@
+- should we store responses histories by model?
+- in chain implementation what should happen if during the chain loading some response is missing, should we return ErrNotFound, other error or just finish the chain?
