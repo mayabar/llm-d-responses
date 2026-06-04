@@ -75,7 +75,6 @@ func (s *Server) handleResponseItem(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "internal error", http.StatusInternalServerError)
 		}
 	case http.MethodDelete:
-		// MAYAB make sure that is behaves OK
 		if err := s.proxy.HandleDelete(r.Context(), w, id); err != nil {
 			s.logger.Error(err, "Failed to handle DELETE /v1/responses/<id>", "id", id)
 			http.Error(w, "internal error", http.StatusInternalServerError)
