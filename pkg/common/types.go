@@ -19,12 +19,6 @@ type LatestTurn struct {
 	Output []json.RawMessage
 }
 
-func (st *LatestTurn) AsString() string {
-	input, _ := json.Marshal(st.Input)
-	output, _ := json.Marshal(st.Output)
-	return fmt.Sprintf("Input: %s Output: %s", string(input), string(output))
-}
-
 // CreateRequest is the subset of the OpenAI Responses request body the proxy
 // inspects. Unknown fields are preserved via the Raw field so they pass through
 // to vLLM unchanged.
@@ -125,7 +119,6 @@ func (c *CreateResponse) UnmarshalJSON(b []byte) error {
 		}
 		c.Output = arr
 	}
-	// MAYA parse additional fields?
 	return nil
 }
 

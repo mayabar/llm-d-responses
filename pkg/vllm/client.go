@@ -13,43 +13,114 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/llm-d/llm-d-responses/pkg/common"
 )
+
+const (
+	defaultMaxRetries            = 3
+	defaultRetryBaseDelay        = 500 * time.Millisecond
+	defaultDialTimeout           = 10 * time.Second
+	defaultResponseHeaderTimeout = 30 * time.Second
+	maxRetryDelay                = 30 * time.Second
+
+	// NoRetries disables retry attempts when passed as Config.MaxRetries.
+	NoRetries = -1
+)
+
+// Config controls retry and transport-timeout behaviour for the vLLM HTTP
+// client. Zero fields are replaced by package defaults in New; pass NoRetries
+// to disable retries entirely.
+type Config struct {
+	// MaxRetries is the maximum number of retry attempts on transport errors.
+	// Use NoRetries (-1) to disable retries. Default: 3.
+	MaxRetries int
+	// RetryBaseDelay is the initial back-off delay, doubling on each attempt
+	// up to maxRetryDelay (30 s). Default: 500 ms.
+	RetryBaseDelay time.Duration
+	// DialTimeout is the timeout for establishing a TCP connection to vLLM.
+	// Default: 10 s.
+	DialTimeout time.Duration
+	// ResponseHeaderTimeout is the time to wait for response headers after
+	// the full request is sent. Does not affect streaming body reads.
+	// Default: 30 s.
+	ResponseHeaderTimeout time.Duration
+}
+
+func (c Config) withDefaults() Config {
+	if c.MaxRetries == 0 {
+		c.MaxRetries = defaultMaxRetries
+	} else if c.MaxRetries < 0 {
+		c.MaxRetries = 0
+	}
+	if c.RetryBaseDelay == 0 {
+		c.RetryBaseDelay = defaultRetryBaseDelay
+	}
+	if c.DialTimeout == 0 {
+		c.DialTimeout = defaultDialTimeout
+	}
+	if c.ResponseHeaderTimeout == 0 {
+		c.ResponseHeaderTimeout = defaultResponseHeaderTimeout
+	}
+	return c
+}
 
 // Client posts request bodies to a vLLM-compatible /v1/responses endpoint and
 // streams the response back to a caller-supplied http.ResponseWriter.
 type Client struct {
 	baseURL    string
 	httpClient *http.Client
+	cfg        Config
 	logger     logr.Logger
 }
 
-// New returns a Client targeting baseURL. If httpClient is nil, a default
-// client with no timeout is used (streaming Responses calls can run for
-// minutes; a request-level timeout would truncate them).
-func New(baseURL string, httpClient *http.Client, logger logr.Logger) *Client {
+// New returns a Client targeting baseURL.
+// If httpClient is nil, one is built with transport-level timeouts from cfg
+// (DialTimeout, ResponseHeaderTimeout) so streaming bodies are never truncated
+// by an overall request deadline.
+// Zero fields in cfg are replaced by package defaults.
+func New(baseURL string, httpClient *http.Client, cfg Config, logger logr.Logger) *Client {
+	cfg = cfg.withDefaults()
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 0}
+		httpClient = &http.Client{
+			Timeout: 0, // No overall timeout; streaming Responses calls can run for minutes.
+			Transport: &http.Transport{
+				DialContext: (&net.Dialer{
+					Timeout: cfg.DialTimeout,
+				}).DialContext,
+				ResponseHeaderTimeout: cfg.ResponseHeaderTimeout,
+			},
+		}
 	}
-	return &Client{baseURL: baseURL, httpClient: httpClient, logger: logger}
+	return &Client{baseURL: baseURL, httpClient: httpClient, cfg: cfg, logger: logger}
 }
 
-// ProcessResponse POSTs body to baseURL+"/v1/responses", forwards the vLLM
-// response to w (status, headers, buffered body or SSE events), and populates
-// turn from the response payload so the caller can persist it.
-// turn is left untouched when there is nothing to persist —
-// vllm returned an HTTP error status, or a stream ended without a terminal event.
+// HandleResponses combines priorItems with currentInput, builds the vLLM
+// request body from raw (stripping proxy-only fields), POSTs to
+// baseURL+"/v1/responses", and forwards the response to w (status, headers,
+// buffered body or SSE events).
 // Returns a *common.JsonError when no bytes have been written to w and the
 // caller should surface a client-visible error (transport failure to vLLM).
 // Returns a non-nil error for any other failure during processing — including
 // client-write failures after vLLM responded successfully — for the caller to
 // log; in that case w may already be partially written.
-func (c *Client) HandleResponses(ctx context.Context, requestBody []byte, stream bool,
+func (c *Client) HandleResponses(ctx context.Context, raw map[string]json.RawMessage,
+	priorItems, currentInput []json.RawMessage, stream bool,
 	w http.ResponseWriter) (*common.CreateResponse, *common.JsonError, error) {
+	rebuiltInput := make([]json.RawMessage, 0, len(priorItems)+len(currentInput))
+	rebuiltInput = append(rebuiltInput, priorItems...)
+	rebuiltInput = append(rebuiltInput, currentInput...)
+
+	requestBody, err := buildVLLMBody(raw, rebuiltInput)
+	if err != nil {
+		return nil, nil, err
+	}
+
 	accept := "application/json"
 	if stream {
 		accept = "text/event-stream"
@@ -57,17 +128,14 @@ func (c *Client) HandleResponses(ctx context.Context, requestBody []byte, stream
 
 	c.logger.V(2).Info("Request sent to vLLM", "body", string(requestBody))
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		c.baseURL+"/v1/responses", bytes.NewReader(requestBody))
-	if err != nil {
-		return nil, nil, fmt.Errorf("Failed to build vllm request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", accept)
+	header := make(http.Header)
+	header.Set("Content-Type", "application/json")
+	header.Set("Accept", accept)
 
-	httpResp, err := c.httpClient.Do(req)
+	httpResp, err := c.doWithRetries(ctx, http.MethodPost, c.baseURL+"/v1/responses", requestBody, header)
 	if err != nil {
-		return nil, nil, err
+		return nil, common.NewJsonError(http.StatusBadGateway,
+			fmt.Sprintf("vllm connection failed: %v", err)), err
 	}
 	defer httpResp.Body.Close()
 
@@ -117,6 +185,44 @@ func (c *Client) HandleResponses(ctx context.Context, requestBody []byte, stream
 	}
 
 	return &openaiResp, nil, nil
+}
+
+// doWithRetries sends method to url with body and header, retrying on transport
+// errors up to c.cfg.MaxRetries times with exponential back-off (capped at
+// maxRetryDelay). Retries are skipped when the caller's context is done.
+func (c *Client) doWithRetries(ctx context.Context, method, url string, body []byte, header http.Header) (*http.Response, error) {
+	var (
+		lastErr error
+		delay   = c.cfg.RetryBaseDelay
+	)
+	for attempt := 0; attempt <= c.cfg.MaxRetries; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(delay):
+			}
+			delay = min(delay*2, maxRetryDelay)
+			c.logger.V(1).Info("Retrying vllm request", "attempt", attempt, "error", lastErr)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(body))
+		if err != nil {
+			return nil, fmt.Errorf("failed to build vllm request: %w", err)
+		}
+		for k, vs := range header {
+			req.Header[k] = vs
+		}
+		resp, err := c.httpClient.Do(req)
+		if err == nil {
+			return resp, nil
+		}
+		lastErr = err
+		if ctx.Err() != nil {
+			// Context cancelled or deadline exceeded; don't retry.
+			return nil, lastErr
+		}
+	}
+	return nil, lastErr
 }
 
 // bufferResponse reads the full vllm response, writes it back to w, and
@@ -191,6 +297,29 @@ func (c *Client) pipeStream(w http.ResponseWriter, resp *http.Response) ([]byte,
 	default:
 		return nil, false, nil
 	}
+}
+
+// buildVLLMBody clones raw, replaces input with rebuiltInput, and strips
+// proxy-only fields (previous_response_id, store) that vLLM should not see.
+func buildVLLMBody(raw map[string]json.RawMessage, rebuiltInput []json.RawMessage) ([]byte, error) {
+	out := make(map[string]json.RawMessage, len(raw)+1)
+	for k, v := range raw {
+		switch k {
+		case "previous_response_id", "store":
+			continue
+		}
+		out[k] = v
+	}
+	inputJSON, err := json.Marshal(rebuiltInput)
+	if err != nil {
+		return nil, fmt.Errorf("failed to encode input: %w", err)
+	}
+	out["input"] = json.RawMessage(inputJSON)
+	body, err := json.Marshal(out)
+	if err != nil {
+		return nil, fmt.Errorf("failed to encode vllm body: %w", err)
+	}
+	return body, nil
 }
 
 // copyHeaders copies non-hop-by-hop headers from src to dst.

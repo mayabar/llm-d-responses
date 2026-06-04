@@ -97,11 +97,11 @@ func (cs *SnapshotInMemoryStore) Get(_ context.Context, id string) ([]json.RawMe
 	return history, nil
 }
 
-// GetLatestResponse returns the response for the given id
-func (cs *SnapshotInMemoryStore) GetLatestResponse(_ context.Context, id string) ([]json.RawMessage, error) {
+// GetLatestResponse returns the output items and status of the given turn.
+func (cs *SnapshotInMemoryStore) GetLatestResponse(_ context.Context, id string) ([]json.RawMessage, string, error) {
 	if id == "" {
 		cs.logger.Info("Call SnapshotInMemoryStore.GetLatestResponse with empty id")
-		return nil, nil
+		return nil, "", nil
 	}
 
 	cs.mu.RLock()
@@ -110,15 +110,15 @@ func (cs *SnapshotInMemoryStore) GetLatestResponse(_ context.Context, id string)
 	last, ok := cs.turns[id]
 	if !ok {
 		cs.logger.Info("Call SnapshotInMemoryStore.GetLatestResponse with unknown id", "id", id)
-		return nil, ErrNotFound
+		return nil, "", ErrNotFound
 	}
 
-	return last.GetLatestResponse(), nil
+	output, status := last.GetLatestResponse()
+	return output, status, nil
 }
 
-// Delete removes the turn with the given ID. Children with PreviousResponseID
-// pointing at this row are left dangling (Get on them will return
-// ErrBrokenChain). O(1).
+// Delete removes the turn with the given ID. O(1).
+// Children are unaffected: they snapshotted this turn's history at save time.
 func (cs *SnapshotInMemoryStore) Delete(_ context.Context, id string) error {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()

@@ -70,31 +70,6 @@ func (s *Server) handleResponseItem(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodGet:
-		// MAYAB - check if get for a specific response returns only the last llm response
-		// like:
-		// 		{
-		//   "id": "1111",
-		//   "object": "response",
-		//   "status": "completed",
-		//   "model": "gpt-4.5-preview",
-		//   "output": [
-		//     {
-		//       "type": "message",
-		//       "role": "assistant",
-		//       "content": [
-		//         {
-		//           "type": "output_text",
-		//           "text": "a1"
-		//         }
-		//       ]
-		//     }
-		//   ],
-		//   "usage": {
-		//     "input_tokens": 15,
-		//     "output_tokens": 20,
-		//     "total_tokens": 35
-		//   }
-		// }
 		if err := s.proxy.HandleGet(r.Context(), w, id); err != nil {
 			s.logger.Error(err, "Failed to handle GET /v1/responses/<id>", "id", id)
 			http.Error(w, "internal error", http.StatusInternalServerError)
@@ -125,7 +100,7 @@ func (s *Server) recover(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if rec := recover(); rec != nil {
-				s.logger.Error(nil, "Failed to serve %s %s: panic: %v", r.Method, r.URL.Path, rec)
+				s.logger.Error(nil, "Failed to serve", "method", r.Method, "path", r.URL.Path, "panic", rec)
 				http.Error(w, "internal error", http.StatusInternalServerError)
 			}
 		}()
@@ -143,8 +118,8 @@ func (s *statusWriter) WriteHeader(code int) {
 	if !s.wrote {
 		s.status = code
 		s.wrote = true
+		s.ResponseWriter.WriteHeader(code)
 	}
-	s.ResponseWriter.WriteHeader(code)
 }
 
 func (s *statusWriter) Write(b []byte) (int, error) {

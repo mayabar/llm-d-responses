@@ -56,23 +56,9 @@ func (p *Proxy) HandleCreate(ctx context.Context, w http.ResponseWriter, req *co
 		}
 	}
 
-	// 2. Combine prior items with the current turn's input
-	rebuiltInput := make([]json.RawMessage, 0, len(priorItems)+len(req.Input))
-	rebuiltInput = append(rebuiltInput, priorItems...)
-	rebuiltInput = append(rebuiltInput, req.Input...)
-
-	// 3. Build the body to forward to vllm: clone req.Raw, swap input, drop
-	// fields vllm should not see.
-	// MAYA - consider to move this to vllm
-	vllmRequestBody, err := buildVLLMBody(req.Raw, rebuiltInput)
-	if err != nil {
-		return err
-	}
-
-	// 4. Forward to vllm. The client fills `resp` from the vllm response so we
-	// can persist the turn after a successful round-trip.
-	// MAYA HandleResponses - return CreateResponse instead of filling the given object
-	openaiResp, jsonErr, err := p.vllm.HandleResponses(ctx, vllmRequestBody, req.Stream, w)
+	// 2. Forward to vllm. The client combines history, builds the body, and fills
+	// `resp` from the vllm response so we can persist the turn after a successful round-trip.
+	openaiResp, jsonErr, err := p.vllm.HandleResponses(ctx, req.Raw, priorItems, req.Input, req.Stream, w)
 	if err != nil {
 		if jsonErr != nil {
 			writeJSONError(w, jsonErr)
@@ -84,9 +70,9 @@ func (p *Proxy) HandleCreate(ctx context.Context, w http.ResponseWriter, req *co
 		return nil
 	}
 
-	// 5. Persist the turn. Skip if vllm didn't yield a usable id (error path
+	// 3. Persist the turn. Skip if vllm didn't yield a usable id (error path
 	// that didn't surface as an error).
-	if openaiResp.ID == "" {
+	if openaiResp == nil || openaiResp.ID == "" {
 		return nil
 	}
 	if err := p.store.Save(ctx, req, openaiResp); err != nil {
@@ -99,7 +85,7 @@ func (p *Proxy) HandleCreate(ctx context.Context, w http.ResponseWriter, req *co
 // the full conversation; this handler writes back the raw vllm JSON of the
 // requested turn (the last entry) to preserve OpenAI Responses semantics.
 func (p *Proxy) HandleGet(ctx context.Context, w http.ResponseWriter, id string) error {
-	output, err := p.store.GetLatestResponse(ctx, id)
+	output, status, err := p.store.GetLatestResponse(ctx, id)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrBrokenChain) {
 			writeJSONError(w, common.NewJsonError(http.StatusNotFound, fmt.Sprintf("response %q not found", id)))
@@ -111,7 +97,7 @@ func (p *Proxy) HandleGet(ctx context.Context, w http.ResponseWriter, id string)
 	resp := common.GetResponse{
 		ID:     id,
 		Object: "response",
-		Status: "completed",
+		Status: status,
 		Output: output,
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -133,31 +119,6 @@ func (p *Proxy) HandleDelete(ctx context.Context, w http.ResponseWriter, id stri
 	w.WriteHeader(http.StatusOK)
 	_, err = fmt.Fprintf(w, `{"id":%q,"object":"response.deleted","deleted":true}`, id)
 	return err
-}
-
-// buildVLLMBody clones req.Raw, replaces input with rebuilt items, and
-// strips previous_response_id and stored fields vllm should not see.
-func buildVLLMBody(raw map[string]json.RawMessage, rebuiltInput []json.RawMessage) ([]byte, error) {
-	out := make(map[string]json.RawMessage, len(raw)+1)
-	for k, v := range raw {
-		// skip fields that vLLM doesn't need or shouldn't see
-		switch k {
-		case "previous_response_id", "store":
-			continue
-		}
-		out[k] = v
-	}
-	// override the input field to contain the conversation history and the current turn's input
-	inputJSON, err := json.Marshal(rebuiltInput)
-	if err != nil {
-		return nil, fmt.Errorf("failed to encode input: %w", err)
-	}
-	out["input"] = json.RawMessage(inputJSON)
-	body, err := json.Marshal(out)
-	if err != nil {
-		return nil, fmt.Errorf("Failed to encode vllm body: %w", err)
-	}
-	return body, nil
 }
 
 func writeJSONError(w http.ResponseWriter, jsonErr *common.JsonError) {

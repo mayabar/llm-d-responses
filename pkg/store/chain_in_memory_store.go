@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sync"
 
 	"github.com/go-logr/logr"
@@ -12,12 +13,12 @@ import (
 
 var _ Store = (*ChainInMemoryStore)(nil)
 
-type ChainStoreEntry struct {
+type chainStoreEntry struct {
 	baseStoreEntry
 	PreviousResponseID string
 }
 
-func (ce *ChainStoreEntry) GetPreviousResponseID() string {
+func (ce *chainStoreEntry) GetPreviousResponseID() string {
 	return ce.PreviousResponseID
 }
 
@@ -25,13 +26,13 @@ func (ce *ChainStoreEntry) GetPreviousResponseID() string {
 // once; Get walks PreviousResponseID to materialize the rolled-up conversation.
 type ChainInMemoryStore struct {
 	mu     sync.RWMutex
-	turns  map[string]*ChainStoreEntry
+	turns  map[string]*chainStoreEntry
 	logger logr.Logger
 }
 
 // NewChainInMemoryStore returns an empty in-memory linked-chain store.
 func NewChainInMemoryStore(logger logr.Logger) *ChainInMemoryStore {
-	return &ChainInMemoryStore{turns: make(map[string]*ChainStoreEntry), logger: logger}
+	return &ChainInMemoryStore{turns: make(map[string]*chainStoreEntry), logger: logger}
 }
 
 // Save inserts or replaces the turn. O(1).
@@ -46,7 +47,7 @@ func (cs *ChainInMemoryStore) Save(_ context.Context, req *common.CreateRequest,
 
 	cs.logger.Info("Saving response", "id", resp.ID, "previous_response_id", req.PreviousResponseID)
 
-	cs.turns[resp.ID] = &ChainStoreEntry{
+	cs.turns[resp.ID] = &chainStoreEntry{
 		baseStoreEntry: baseStoreEntry{
 			ID:        resp.ID,
 			CreatedAt: resp.CreatedAt,
@@ -95,20 +96,26 @@ func (cs *ChainInMemoryStore) Get(_ context.Context, id string) ([]json.RawMessa
 			// broken chain: missing ancestor referenced by PreviousResponseID
 			return nil, ErrBrokenChain
 		}
-		history = append(history, turn.LatestTurn.Input...)
+		// add output first so it's oldest-first in the final concatenation
 		history = append(history, turn.LatestTurn.Output...)
+		history = append(history, turn.LatestTurn.Input...)
+
 		currRespID = turn.PreviousResponseID
 	}
+
+	// reverse the history to be oldest-first (input then output for each turn)
+	// since we walked newest -> oldest above
+	slices.Reverse(history)
 
 	return history, nil
 
 }
 
-// GetLatestResponse returns the response for the given id
-func (cs *ChainInMemoryStore) GetLatestResponse(_ context.Context, id string) ([]json.RawMessage, error) {
+// GetLatestResponse returns the output items and status of the given turn.
+func (cs *ChainInMemoryStore) GetLatestResponse(_ context.Context, id string) ([]json.RawMessage, string, error) {
 	if id == "" {
 		cs.logger.Info("Call ChainInMemoryStore.GetLatestResponse with empty id")
-		return nil, nil
+		return nil, "", nil
 	}
 
 	cs.mu.RLock()
@@ -117,10 +124,11 @@ func (cs *ChainInMemoryStore) GetLatestResponse(_ context.Context, id string) ([
 	last, ok := cs.turns[id]
 	if !ok {
 		cs.logger.Info("Call ChainInMemoryStore.GetLatestResponse with unknown id", "id", id)
-		return nil, ErrNotFound
+		return nil, "", ErrNotFound
 	}
 
-	return last.GetLatestResponse(), nil
+	output, status := last.GetLatestResponse()
+	return output, status, nil
 }
 
 // Delete removes the turn with the given ID. Children with PreviousResponseID

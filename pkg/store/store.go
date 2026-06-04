@@ -25,8 +25,8 @@ type Store interface {
 	// Get returns the full conversation for the given response ID
 	// including the all history and the latest input and output
 	Get(ctx context.Context, id string) ([]json.RawMessage, error)
-	// GetLatestResponse returns the latest response turn for the given ID
-	GetLatestResponse(ctx context.Context, id string) ([]json.RawMessage, error)
+	// GetLatestResponse returns the output items and status of the latest turn for the given ID.
+	GetLatestResponse(ctx context.Context, id string) ([]json.RawMessage, string, error)
 	// Delete removes a single turn by ID
 	Delete(ctx context.Context, id string) error
 }
@@ -40,6 +40,6 @@ type baseStoreEntry struct {
 	LatestTurn common.LatestTurn
 }
 
-func (se *baseStoreEntry) GetLatestResponse() []json.RawMessage {
-	return se.LatestTurn.Output
+func (se *baseStoreEntry) GetLatestResponse() ([]json.RawMessage, string) {
+	return se.LatestTurn.Output, se.Status
 }

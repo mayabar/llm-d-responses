@@ -14,27 +14,29 @@ import (
 	"github.com/go-logr/logr"
 )
 
+var logger = logr.Discard()
+
 func newClient(t *testing.T, h http.Handler) (*Client, *httptest.Server) {
 	t.Helper()
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
-	return New(srv.URL, srv.Client(), logr.Discard()), srv
+	return New(srv.URL, srv.Client(), Config{MaxRetries: NoRetries}, logger), srv
 }
 
 func TestHandleResponses_BufferedSuccessPopulatesResp(t *testing.T) {
 	body := `{"id":"resp_1","created_at":1,"status":"completed","model":"m","output":[{"role":"assistant"}]}`
 	c, _ := newClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
-			t.Fatalf("method = %s", r.Method)
+			t.Errorf("method = %s", r.Method)
 		}
 		if got := r.URL.Path; got != "/v1/responses" {
-			t.Fatalf("path = %s", got)
+			t.Errorf("path = %s", got)
 		}
 		if got := r.Header.Get("Accept"); got != "application/json" {
-			t.Fatalf("accept = %s, want application/json", got)
+			t.Errorf("accept = %s, want application/json", got)
 		}
 		if got := r.Header.Get("Content-Type"); got != "application/json" {
-			t.Fatalf("content-type = %s", got)
+			t.Errorf("content-type = %s", got)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
@@ -42,21 +44,22 @@ func TestHandleResponses_BufferedSuccessPopulatesResp(t *testing.T) {
 	}))
 
 	rec := httptest.NewRecorder()
-	resp, jerr, err := c.HandleResponses(context.Background(), []byte(`{"model":"m"}`), false, rec)
-	if err != nil {
+	raw := make(map[string]json.RawMessage)
+	if err := json.Unmarshal([]byte(`{"model":"m"}`), &raw); err != nil {
 		t.Fatalf("err = %v", err)
 	}
-	if jerr != nil {
-		t.Fatalf("jerr = %+v", jerr)
+	resp, jerr, err := c.HandleResponses(context.Background(), raw, nil, nil, false, rec)
+	if err != nil || jerr != nil {
+		t.Fatalf("err = %v, jerr = %v", err, jerr)
 	}
 	if resp == nil || resp.ID != "resp_1" {
-		t.Fatalf("resp = %+v", resp)
+		t.Errorf("resp = %+v", resp)
 	}
 	if rec.Code != http.StatusOK {
-		t.Fatalf("forwarded status = %d", rec.Code)
+		t.Errorf("forwarded status = %d", rec.Code)
 	}
 	if !strings.Contains(rec.Body.String(), `"resp_1"`) {
-		t.Fatalf("forwarded body missing id: %s", rec.Body.String())
+		t.Errorf("forwarded body missing id: %s", rec.Body.String())
 	}
 }
 
@@ -68,18 +71,19 @@ func TestHandleResponses_VLLMHTTPError_ForwardedNoResp(t *testing.T) {
 	}))
 
 	rec := httptest.NewRecorder()
-	resp, jerr, err := c.HandleResponses(context.Background(), []byte(`{}`), false, rec)
+	// empty request
+	resp, jerr, err := c.HandleResponses(context.Background(), make(map[string]json.RawMessage), nil, nil, false, rec)
 	if err != nil || jerr != nil {
 		t.Fatalf("err=%v jerr=%v", err, jerr)
 	}
 	if resp != nil {
-		t.Fatalf("resp should be nil on vllm 4xx, got %+v", resp)
+		t.Errorf("resp should be nil on vllm 4xx, got %+v", resp)
 	}
 	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("forwarded status = %d, want 400", rec.Code)
+		t.Errorf("forwarded status = %d, want 400", rec.Code)
 	}
 	if rec.Body.String() != `{"error":"boom"}` {
-		t.Fatalf("forwarded body = %q", rec.Body.String())
+		t.Errorf("forwarded body = %q", rec.Body.String())
 	}
 }
 
@@ -92,11 +96,11 @@ func TestHandleResponses_TransportFailure_ReturnsJsonError(t *testing.T) {
 		t.Fatalf("parse: %v", err)
 	}
 
-	c := New(addr, &http.Client{}, logr.Discard())
+	c := New(addr, &http.Client{}, Config{MaxRetries: NoRetries}, logger)
 	rec := httptest.NewRecorder()
 	// Current behavior: a Do() failure surfaces err but does not populate
 	// jsonErr (the 502 path is reserved for request-sent / read-failed cases).
-	resp, _, err := c.HandleResponses(context.Background(), []byte(`{}`), false, rec)
+	resp, _, err := c.HandleResponses(context.Background(), make(map[string]json.RawMessage), nil, nil, false, rec)
 	if err == nil {
 		t.Fatalf("expected transport error, got nil")
 	}
@@ -112,7 +116,7 @@ func TestHandleResponses_MissingIDInPayload_ReturnsError(t *testing.T) {
 		_, _ = io.WriteString(w, `{"status":"completed"}`)
 	}))
 	rec := httptest.NewRecorder()
-	resp, _, err := c.HandleResponses(context.Background(), []byte(`{}`), false, rec)
+	resp, _, err := c.HandleResponses(context.Background(), make(map[string]json.RawMessage), nil, nil, false, rec)
 	if err == nil {
 		t.Fatalf("expected error for payload without id")
 	}
@@ -145,18 +149,18 @@ func TestHandleResponses_StreamingCompletedEvent_PopulatesResp(t *testing.T) {
 	}))
 
 	rec := httptest.NewRecorder()
-	resp, jerr, err := c.HandleResponses(context.Background(), []byte(`{}`), true, rec)
+	resp, jerr, err := c.HandleResponses(context.Background(), make(map[string]json.RawMessage), nil, nil, true, rec)
 	if err != nil || jerr != nil {
 		t.Fatalf("err=%v jerr=%v", err, jerr)
 	}
 	if resp == nil || resp.ID != "resp_stream" {
-		t.Fatalf("resp = %+v", resp)
+		t.Errorf("resp = %+v", resp)
 	}
 	if !strings.Contains(rec.Body.String(), "event: response.completed") {
-		t.Fatalf("client should see completed event in proxied body: %s", rec.Body.String())
+		t.Errorf("client should see completed event in proxied body: %s", rec.Body.String())
 	}
 	if got := rec.Header().Get("Content-Type"); got != "text/event-stream" {
-		t.Fatalf("forwarded content-type = %s", got)
+		t.Errorf("forwarded content-type = %s", got)
 	}
 }
 
@@ -170,7 +174,7 @@ func TestHandleResponses_StreamingFailedEvent_MarksFailedStatus(t *testing.T) {
 	}))
 
 	rec := httptest.NewRecorder()
-	resp, _, err := c.HandleResponses(context.Background(), []byte(`{}`), true, rec)
+	resp, _, err := c.HandleResponses(context.Background(), make(map[string]json.RawMessage), nil, nil, true, rec)
 	if err != nil {
 		t.Fatalf("err = %v", err)
 	}
@@ -178,7 +182,7 @@ func TestHandleResponses_StreamingFailedEvent_MarksFailedStatus(t *testing.T) {
 		t.Fatalf("resp = %+v", resp)
 	}
 	if resp.Status != "failed" {
-		t.Fatalf("status = %q, want failed", resp.Status)
+		t.Errorf("status = %q, want failed", resp.Status)
 	}
 }
 
@@ -190,7 +194,7 @@ func TestHandleResponses_StreamingNoTerminalEvent_ReturnsNilNoError(t *testing.T
 	}))
 
 	rec := httptest.NewRecorder()
-	resp, jerr, err := c.HandleResponses(context.Background(), []byte(`{}`), true, rec)
+	resp, jerr, err := c.HandleResponses(context.Background(), make(map[string]json.RawMessage), nil, nil, true, rec)
 	if err != nil || jerr != nil {
 		t.Fatalf("err=%v jerr=%v", err, jerr)
 	}
@@ -209,7 +213,7 @@ func TestHandleResponses_CtxCancelled_ReturnsTransportError(t *testing.T) {
 	cancel()
 
 	rec := httptest.NewRecorder()
-	_, _, err := c.HandleResponses(ctx, []byte(`{}`), false, rec)
+	_, _, err := c.HandleResponses(ctx, make(map[string]json.RawMessage), nil, nil, false, rec)
 	if err == nil {
 		t.Fatalf("expected error from cancelled context")
 	}

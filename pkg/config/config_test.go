@@ -16,10 +16,10 @@ func withEnv(t *testing.T, vars map[string]string) {
 
 func TestLoad_FlagsTakePrecedence(t *testing.T) {
 	withEnv(t, map[string]string{
-		"LLM_D_LISTEN_ADDR":  ":9000",
+		"LLM_D_LISTEN_ADDR":   ":9000",
 		"LLM_D_VLLM_BASE_URL": "http://env-vllm:8000",
-		"LLM_D_LOG_LEVEL":    "debug",
-		"LLM_D_MODE":         "chain",
+		"LLM_D_LOG_LEVEL":     "debug",
+		"LLM_D_MODE":          "chain",
 	})
 
 	cfg, err := Load([]string{
@@ -29,28 +29,28 @@ func TestLoad_FlagsTakePrecedence(t *testing.T) {
 		"-mode", "snapshot",
 	})
 	if err != nil {
-		t.Fatalf("load: %v", err)
+		t.Errorf("load: %v", err)
 	}
 	if cfg.ListenAddr != ":7777" {
-		t.Fatalf("listen = %q, want :7777", cfg.ListenAddr)
+		t.Errorf("listen = %q, want :7777", cfg.ListenAddr)
 	}
 	if cfg.VLLMBaseURL != "http://flag-vllm:8000" {
-		t.Fatalf("vllm-base-url = %q", cfg.VLLMBaseURL)
+		t.Errorf("vllm-base-url = %q", cfg.VLLMBaseURL)
 	}
 	if cfg.LogLevel != "warn" {
-		t.Fatalf("log-level = %q", cfg.LogLevel)
+		t.Errorf("log-level = %q", cfg.LogLevel)
 	}
 	if cfg.Mode != ModeSnapshot {
-		t.Fatalf("mode = %q, want snapshot", cfg.Mode)
+		t.Errorf("mode = %q, want snapshot", cfg.Mode)
 	}
 }
 
 func TestLoad_EnvAppliedWhenFlagsAbsent(t *testing.T) {
 	withEnv(t, map[string]string{
-		"LLM_D_LISTEN_ADDR":  ":9090",
+		"LLM_D_LISTEN_ADDR":   ":9090",
 		"LLM_D_VLLM_BASE_URL": "http://env-vllm:8000",
-		"LLM_D_LOG_LEVEL":    "trace",
-		"LLM_D_MODE":         "snapshot",
+		"LLM_D_LOG_LEVEL":     "trace",
+		"LLM_D_MODE":          "snapshot",
 	})
 
 	cfg, err := Load(nil)
@@ -58,25 +58,25 @@ func TestLoad_EnvAppliedWhenFlagsAbsent(t *testing.T) {
 		t.Fatalf("load: %v", err)
 	}
 	if cfg.ListenAddr != ":9090" {
-		t.Fatalf("listen = %q, want :9090", cfg.ListenAddr)
+		t.Errorf("listen = %q, want :9090", cfg.ListenAddr)
 	}
 	if cfg.VLLMBaseURL != "http://env-vllm:8000" {
-		t.Fatalf("vllm-base-url = %q", cfg.VLLMBaseURL)
+		t.Errorf("vllm-base-url = %q", cfg.VLLMBaseURL)
 	}
 	if cfg.LogLevel != "trace" {
-		t.Fatalf("log-level = %q", cfg.LogLevel)
+		t.Errorf("log-level = %q", cfg.LogLevel)
 	}
 	if cfg.Mode != ModeSnapshot {
-		t.Fatalf("mode = %q", cfg.Mode)
+		t.Errorf("mode = %q", cfg.Mode)
 	}
 }
 
 func TestLoad_DefaultsWhenNoFlagsOrEnv(t *testing.T) {
 	withEnv(t, map[string]string{
-		"LLM_D_LISTEN_ADDR":  "",
+		"LLM_D_LISTEN_ADDR":   "",
 		"LLM_D_VLLM_BASE_URL": "http://x:1",
-		"LLM_D_LOG_LEVEL":    "",
-		"LLM_D_MODE":         "",
+		"LLM_D_LOG_LEVEL":     "",
+		"LLM_D_MODE":          "",
 	})
 
 	cfg, err := Load(nil)
@@ -84,13 +84,13 @@ func TestLoad_DefaultsWhenNoFlagsOrEnv(t *testing.T) {
 		t.Fatalf("load: %v", err)
 	}
 	if cfg.ListenAddr != ":8080" {
-		t.Fatalf("listen default = %q", cfg.ListenAddr)
+		t.Errorf("listen default = %q", cfg.ListenAddr)
 	}
 	if cfg.LogLevel != "info" {
-		t.Fatalf("log-level default = %q", cfg.LogLevel)
+		t.Errorf("log-level default = %q", cfg.LogLevel)
 	}
 	if cfg.Mode != ModeChain {
-		t.Fatalf("mode default = %q", cfg.Mode)
+		t.Errorf("mode default = %q", cfg.Mode)
 	}
 }
 

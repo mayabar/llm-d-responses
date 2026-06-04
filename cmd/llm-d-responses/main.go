@@ -44,7 +44,7 @@ func main() {
 	} else {
 		chainStore = store.NewChainInMemoryStore(logger)
 	}
-	vllmClient := vllm.New(cfg.VLLMBaseURL, nil, logger)
+	vllmClient := vllm.New(cfg.VLLMBaseURL, nil, vllm.Config{}, logger)
 	p := proxy.New(chainStore, vllmClient, logger)
 	srv := api.NewServer(p, logger)
 
