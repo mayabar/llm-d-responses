@@ -28,6 +28,11 @@ PROJECT_NAME ?= llm-d-responses
 
 ##@ Development
 
+.PHONY: lint
+lint: $(GOLANGCI_LINT) ## Run lint
+	@printf "\033[33;1m==== Running linting ====\033[0m\n"
+	$(GOLANGCI_LINT) run
+
 .PHONY: test
 test: $(GINKGO) ## Run tests
 	@printf "\033[33;1m==== Running tests ====\033[0m\n"
