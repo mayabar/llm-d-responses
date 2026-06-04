@@ -41,7 +41,7 @@ func Load(args []string) (*Config, error) {
 	fs := flag.NewFlagSet("llm-d-responses", flag.ContinueOnError)
 	fs.StringVar(&cfg.ListenAddr, "listen", cfg.ListenAddr, "address to listen on (e.g. :8080)")
 	fs.StringVar(&cfg.VLLMBaseURL, "vllm-base-url", cfg.VLLMBaseURL, "vLLM base URL (e.g. http://vllm:8000)")
-	fs.StringVar(&cfg.LogLevel, "log-level", cfg.LogLevel, "log level: debug|info|warn|error")
+	fs.StringVar(&cfg.LogLevel, "log-level", cfg.LogLevel, "log level: trace|debug|info|warn|error")
 	fs.StringVar(&mode, "mode", string(cfg.Mode), "conversation storage mode: chain|snapshot")
 	if err := fs.Parse(args); err != nil {
 		return nil, err

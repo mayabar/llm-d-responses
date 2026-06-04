@@ -89,6 +89,7 @@ func (cs *ChainInMemoryStore) Get(_ context.Context, id string) ([]json.RawMessa
 		cs.logger.Info("Call ChainInMemoryStore.Get with empty id")
 		return nil, nil
 	}
+
 	cs.mu.RLock()
 	defer cs.mu.RUnlock()
 
@@ -126,6 +127,7 @@ func (cs *ChainInMemoryStore) GetLatestResponse(_ context.Context, id string) ([
 		cs.logger.Info("Call ChainInMemoryStore.GetLatestResponse with empty id")
 		return nil, nil
 	}
+
 	cs.mu.RLock()
 	defer cs.mu.RUnlock()
 
@@ -144,6 +146,7 @@ func (cs *ChainInMemoryStore) GetLatestResponse(_ context.Context, id string) ([
 func (cs *ChainInMemoryStore) Delete(_ context.Context, id string) error {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
+
 	if _, ok := cs.turns[id]; !ok {
 		return ErrNotFound
 	}
@@ -180,12 +183,8 @@ func NewSnapshotInMemoryStore(logger logr.Logger) *SnapshotInMemoryStore {
 // Returns an error if r is nil or missing required fields (ID).
 func (cs *SnapshotInMemoryStore) Save(ctx context.Context, req *common.CreateRequest, resp *common.CreateResponse) error {
 	if req == nil || resp == nil || resp.ID == "" {
-		cs.logger.Info("Saving response with empty id")
 		return errors.New("Failed to save response: invalid input")
 	}
-
-	cs.mu.Lock()
-	defer cs.mu.Unlock()
 
 	// load previous turn if required to build cumulative conversation
 	var priorItems []json.RawMessage
@@ -200,6 +199,9 @@ func (cs *SnapshotInMemoryStore) Save(ctx context.Context, req *common.CreateReq
 	}
 
 	cs.logger.Info("Saving response", "id", resp.ID, "previous_response_id", req.PreviousResponseID)
+
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
 
 	cs.turns[resp.ID] = &SnapshotStoreEntry{
 		baseStoreEntry: baseStoreEntry{
@@ -249,6 +251,7 @@ func (cs *SnapshotInMemoryStore) GetLatestResponse(_ context.Context, id string)
 		cs.logger.Info("Call SnapshotInMemoryStore.GetLatestResponse with empty id")
 		return nil, nil
 	}
+
 	cs.mu.RLock()
 	defer cs.mu.RUnlock()
 
@@ -267,6 +270,7 @@ func (cs *SnapshotInMemoryStore) GetLatestResponse(_ context.Context, id string)
 func (cs *SnapshotInMemoryStore) Delete(_ context.Context, id string) error {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
+
 	if _, ok := cs.turns[id]; !ok {
 		return ErrNotFound
 	}

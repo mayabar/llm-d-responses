@@ -29,6 +29,15 @@ func main() {
 		stdLogger.Fatalf("%v", err)
 	}
 
+	switch cfg.LogLevel {
+	case "trace":
+		stdr.SetVerbosity(2)
+	case "debug":
+		stdr.SetVerbosity(1)
+	default:
+		stdr.SetVerbosity(0)
+	}
+
 	var chainStore store.Store
 	if cfg.Mode == config.ModeSnapshot {
 		chainStore = store.NewSnapshotInMemoryStore(logger)

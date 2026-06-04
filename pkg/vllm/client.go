@@ -55,7 +55,7 @@ func (c *Client) HandleResponses(ctx context.Context, requestBody []byte, stream
 		accept = "text/event-stream"
 	}
 
-	c.logger.Info("Request sent to vLLM", "body", string(requestBody))
+	c.logger.V(2).Info("Request sent to vLLM", "body", string(requestBody))
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		c.baseURL+"/v1/responses", bytes.NewReader(requestBody))
