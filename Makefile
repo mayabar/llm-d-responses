@@ -16,6 +16,8 @@ LOCALBIN ?= $(shell pwd)/bin
 $(LOCALBIN):
 	mkdir -p $(LOCALBIN)
 
+include Makefile.tools.mk
+
 # Makefile for the llm-d-responses project
 
 SHELL := /usr/bin/env bash
@@ -34,7 +36,6 @@ ifdef GINKGO_FOCUS
 else
 	CGO_ENABLED=0 $(GINKGO) -v -r $(TEST_PKG)
 endif
-# 	CGO_ENABLED=0 go test ./...
 
 ##@ Build
 
