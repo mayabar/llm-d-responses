@@ -14,8 +14,7 @@ import (
 var ErrNotFound = errors.New("response not found")
 
 // ErrBrokenChain is returned by Get when an ancestor referenced by
-// PreviousResponseID is missing from the store. The handler should surface
-// this as HTTP 404 to the client.
+// PreviousResponseID is missing from the store
 var ErrBrokenChain = errors.New("broken response chain")
 
 // Store persists per-turn rows and serves rolled-up conversations.
@@ -31,15 +30,20 @@ type Store interface {
 	Delete(ctx context.Context, id string) error
 }
 
+type LatestTurn struct {
+	Input  []json.RawMessage
+	Output []json.RawMessage
+}
+
 // StoreEntry contains the full history of the request
 type baseStoreEntry struct {
 	ID         string
 	CreatedAt  int64
 	Model      string
 	Status     string
-	LatestTurn common.LatestTurn
+	LatestTurn LatestTurn
 }
 
-func (se *baseStoreEntry) GetLatestResponse() ([]json.RawMessage, string) {
-	return se.LatestTurn.Output, se.Status
+func (bse *baseStoreEntry) GetLatestResponse() ([]json.RawMessage, string) {
+	return bse.LatestTurn.Output, bse.Status
 }

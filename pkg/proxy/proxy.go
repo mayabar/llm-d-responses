@@ -58,7 +58,7 @@ func (p *Proxy) HandleCreate(ctx context.Context, w http.ResponseWriter, req *co
 
 	// 2. Forward to vllm. The client combines history, builds the body, and fills
 	// `resp` from the vllm response so we can persist the turn after a successful round-trip.
-	openaiResp, jsonErr, err := p.vllm.HandleResponses(ctx, req.Raw, priorItems, req.Input, req.Stream, w)
+	openaiResp, jsonErr, err := p.vllm.HandleResponses(ctx, req, priorItems, w)
 	if err != nil {
 		if jsonErr != nil {
 			writeJSONError(w, jsonErr)
@@ -115,10 +115,15 @@ func (p *Proxy) HandleDelete(ctx context.Context, w http.ResponseWriter, id stri
 		}
 		return err
 	}
+
+	resp := common.DeleteResponse{
+		ID:      id,
+		Object:  "response.deleted",
+		Deleted: true,
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	_, err = fmt.Fprintf(w, `{"id":%q,"object":"response.deleted","deleted":true}`, id)
-	return err
+	return json.NewEncoder(w).Encode(resp)
 }
 
 func writeJSONError(w http.ResponseWriter, jsonErr *common.JsonError) {

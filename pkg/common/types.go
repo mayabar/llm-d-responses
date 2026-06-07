@@ -14,11 +14,6 @@ func NewJsonError(code int, msg string) *JsonError {
 	return &JsonError{Code: code, Message: msg}
 }
 
-type LatestTurn struct {
-	Input  []json.RawMessage
-	Output []json.RawMessage
-}
-
 // CreateRequest is the subset of the OpenAI Responses request body the proxy
 // inspects. Unknown fields are preserved via the Raw field so they pass through
 // to vLLM unchanged.
@@ -127,4 +122,36 @@ type GetResponse struct {
 	Object string            `json:"object"` // should always be "response" to match OpenAI semantics
 	Status string            `json:"status"`
 	Output []json.RawMessage `json:"output"`
+}
+
+type DeleteResponse struct {
+	ID      string `json:"id"`
+	Object  string `json:"object"` // should always be "response.deleted" to match OpenAI semantics
+	Deleted bool   `json:"deleted"`
+}
+
+// BuildVLLMBody updates input field with the given rebuiltInput,
+// strips proxy-only fields (previous_response_id, store) that vLLM should not see,
+// and returns the marshaled body to send to vLLM.
+func (req *CreateRequest) BuildVLLMBody(rebuiltInput []json.RawMessage) ([]byte, error) {
+	out := make(map[string]json.RawMessage, len(req.Raw)+1)
+	for k, v := range req.Raw {
+		switch k {
+		case "previous_response_id", "store":
+			continue
+		}
+		out[k] = v
+	}
+
+	inputJSON, err := json.Marshal(rebuiltInput)
+	if err != nil {
+		return nil, fmt.Errorf("failed to encode input: %w", err)
+	}
+
+	out["input"] = json.RawMessage(inputJSON)
+	body, err := json.Marshal(out)
+	if err != nil {
+		return nil, fmt.Errorf("failed to encode vllm body: %w", err)
+	}
+	return body, nil
 }

@@ -39,10 +39,23 @@ func main() {
 	}
 
 	var chainStore store.Store
-	if cfg.Mode == config.ModeSnapshot {
-		chainStore = store.NewSnapshotInMemoryStore(logger)
-	} else {
-		chainStore = store.NewChainInMemoryStore(logger)
+	var storeErr error
+	switch cfg.StorageBackend {
+	case config.StorageSQLite:
+		if cfg.Mode == config.ModeSnapshot {
+			chainStore, storeErr = store.NewSnapshotSQLiteStore(cfg.DBPath, logger)
+		} else {
+			chainStore, storeErr = store.NewChainSQLiteStore(cfg.DBPath, logger)
+		}
+		if storeErr != nil {
+			stdLogger.Fatalf("Failed to open SQLite store: %v", storeErr)
+		}
+	default:
+		if cfg.Mode == config.ModeSnapshot {
+			chainStore = store.NewSnapshotInMemoryStore(logger)
+		} else {
+			chainStore = store.NewChainInMemoryStore(logger)
+		}
 	}
 	vllmClient := vllm.New(cfg.VLLMBaseURL, nil, vllm.Config{}, logger)
 	p := proxy.New(chainStore, vllmClient, logger)

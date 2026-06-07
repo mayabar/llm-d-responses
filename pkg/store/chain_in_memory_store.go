@@ -15,17 +15,14 @@ var _ Store = (*ChainInMemoryStore)(nil)
 
 type chainStoreEntry struct {
 	baseStoreEntry
-	PreviousResponseID string
-}
-
-func (ce *chainStoreEntry) GetPreviousResponseID() string {
-	return ce.PreviousResponseID
+	previousResponseID string
 }
 
 // ChainInMemoryStore is the linked-chain in-memory implementation. Each turn is stored
 // once; Get walks PreviousResponseID to materialize the rolled-up conversation.
 type ChainInMemoryStore struct {
-	mu     sync.RWMutex
+	mu sync.RWMutex
+	// response id -> entry for that turn
 	turns  map[string]*chainStoreEntry
 	logger logr.Logger
 }
@@ -42,10 +39,10 @@ func (cs *ChainInMemoryStore) Save(_ context.Context, req *common.CreateRequest,
 		return errors.New("Failed to save response: invalid input")
 	}
 
+	cs.logger.Info("Saving response", "id", resp.ID, "previous_response_id", req.PreviousResponseID)
+
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
-
-	cs.logger.Info("Saving response", "id", resp.ID, "previous_response_id", req.PreviousResponseID)
 
 	cs.turns[resp.ID] = &chainStoreEntry{
 		baseStoreEntry: baseStoreEntry{
@@ -53,12 +50,12 @@ func (cs *ChainInMemoryStore) Save(_ context.Context, req *common.CreateRequest,
 			CreatedAt: resp.CreatedAt,
 			Model:     req.Model,
 			Status:    resp.Status,
-			LatestTurn: common.LatestTurn{
+			LatestTurn: LatestTurn{
 				Input:  req.Input,
 				Output: resp.Output,
 			},
 		},
-		PreviousResponseID: req.PreviousResponseID,
+		previousResponseID: req.PreviousResponseID,
 	}
 
 	return nil
@@ -100,7 +97,7 @@ func (cs *ChainInMemoryStore) Get(_ context.Context, id string) ([]json.RawMessa
 		history = append(history, turn.LatestTurn.Output...)
 		history = append(history, turn.LatestTurn.Input...)
 
-		currRespID = turn.PreviousResponseID
+		currRespID = turn.previousResponseID
 	}
 
 	// reverse the history to be oldest-first (input then output for each turn)

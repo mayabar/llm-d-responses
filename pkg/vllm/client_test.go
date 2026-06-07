@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/go-logr/logr"
+	"github.com/llm-d/llm-d-responses/pkg/common"
 )
 
 var logger = logr.Discard()
@@ -44,11 +45,7 @@ func TestHandleResponses_BufferedSuccessPopulatesResp(t *testing.T) {
 	}))
 
 	rec := httptest.NewRecorder()
-	raw := make(map[string]json.RawMessage)
-	if err := json.Unmarshal([]byte(`{"model":"m"}`), &raw); err != nil {
-		t.Fatalf("err = %v", err)
-	}
-	resp, jerr, err := c.HandleResponses(context.Background(), raw, nil, nil, false, rec)
+	resp, jerr, err := c.HandleResponses(context.Background(), &common.CreateRequest{Model: "m"}, nil, rec)
 	if err != nil || jerr != nil {
 		t.Fatalf("err = %v, jerr = %v", err, jerr)
 	}
@@ -72,7 +69,7 @@ func TestHandleResponses_VLLMHTTPError_ForwardedNoResp(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	// empty request
-	resp, jerr, err := c.HandleResponses(context.Background(), make(map[string]json.RawMessage), nil, nil, false, rec)
+	resp, jerr, err := c.HandleResponses(context.Background(), &common.CreateRequest{}, nil, rec)
 	if err != nil || jerr != nil {
 		t.Fatalf("err=%v jerr=%v", err, jerr)
 	}
@@ -100,7 +97,7 @@ func TestHandleResponses_TransportFailure_ReturnsJsonError(t *testing.T) {
 	rec := httptest.NewRecorder()
 	// Current behavior: a Do() failure surfaces err but does not populate
 	// jsonErr (the 502 path is reserved for request-sent / read-failed cases).
-	resp, _, err := c.HandleResponses(context.Background(), make(map[string]json.RawMessage), nil, nil, false, rec)
+	resp, _, err := c.HandleResponses(context.Background(), &common.CreateRequest{}, nil, rec)
 	if err == nil {
 		t.Fatalf("expected transport error, got nil")
 	}
@@ -116,7 +113,7 @@ func TestHandleResponses_MissingIDInPayload_ReturnsError(t *testing.T) {
 		_, _ = io.WriteString(w, `{"status":"completed"}`)
 	}))
 	rec := httptest.NewRecorder()
-	resp, _, err := c.HandleResponses(context.Background(), make(map[string]json.RawMessage), nil, nil, false, rec)
+	resp, _, err := c.HandleResponses(context.Background(), &common.CreateRequest{}, nil, rec)
 	if err == nil {
 		t.Fatalf("expected error for payload without id")
 	}
@@ -149,7 +146,7 @@ func TestHandleResponses_StreamingCompletedEvent_PopulatesResp(t *testing.T) {
 	}))
 
 	rec := httptest.NewRecorder()
-	resp, jerr, err := c.HandleResponses(context.Background(), make(map[string]json.RawMessage), nil, nil, true, rec)
+	resp, jerr, err := c.HandleResponses(context.Background(), &common.CreateRequest{Stream: true}, nil, rec)
 	if err != nil || jerr != nil {
 		t.Fatalf("err=%v jerr=%v", err, jerr)
 	}
@@ -174,7 +171,7 @@ func TestHandleResponses_StreamingFailedEvent_MarksFailedStatus(t *testing.T) {
 	}))
 
 	rec := httptest.NewRecorder()
-	resp, _, err := c.HandleResponses(context.Background(), make(map[string]json.RawMessage), nil, nil, true, rec)
+	resp, _, err := c.HandleResponses(context.Background(), &common.CreateRequest{Stream: true}, nil, rec)
 	if err != nil {
 		t.Fatalf("err = %v", err)
 	}
@@ -194,7 +191,7 @@ func TestHandleResponses_StreamingNoTerminalEvent_ReturnsNilNoError(t *testing.T
 	}))
 
 	rec := httptest.NewRecorder()
-	resp, jerr, err := c.HandleResponses(context.Background(), make(map[string]json.RawMessage), nil, nil, true, rec)
+	resp, jerr, err := c.HandleResponses(context.Background(), &common.CreateRequest{Stream: true}, nil, rec)
 	if err != nil || jerr != nil {
 		t.Fatalf("err=%v jerr=%v", err, jerr)
 	}
@@ -213,7 +210,7 @@ func TestHandleResponses_CtxCancelled_ReturnsTransportError(t *testing.T) {
 	cancel()
 
 	rec := httptest.NewRecorder()
-	_, _, err := c.HandleResponses(ctx, make(map[string]json.RawMessage), nil, nil, false, rec)
+	_, _, err := c.HandleResponses(ctx, &common.CreateRequest{}, nil, rec)
 	if err == nil {
 		t.Fatalf("expected error from cancelled context")
 	}

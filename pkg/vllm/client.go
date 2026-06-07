@@ -109,20 +109,23 @@ func New(baseURL string, httpClient *http.Client, cfg Config, logger logr.Logger
 // Returns a non-nil error for any other failure during processing — including
 // client-write failures after vLLM responded successfully — for the caller to
 // log; in that case w may already be partially written.
-func (c *Client) HandleResponses(ctx context.Context, raw map[string]json.RawMessage,
-	priorItems, currentInput []json.RawMessage, stream bool,
+func (c *Client) HandleResponses(ctx context.Context, req *common.CreateRequest, priorItems []json.RawMessage,
 	w http.ResponseWriter) (*common.CreateResponse, *common.JsonError, error) {
-	rebuiltInput := make([]json.RawMessage, 0, len(priorItems)+len(currentInput))
-	rebuiltInput = append(rebuiltInput, priorItems...)
-	rebuiltInput = append(rebuiltInput, currentInput...)
+	if req == nil {
+		return nil, common.NewJsonError(http.StatusBadRequest, "invalid request: nil body"), nil
+	}
 
-	requestBody, err := buildVLLMBody(raw, rebuiltInput)
+	rebuiltInput := make([]json.RawMessage, 0, len(priorItems)+len(req.Input))
+	rebuiltInput = append(rebuiltInput, priorItems...)
+	rebuiltInput = append(rebuiltInput, req.Input...)
+
+	requestBody, err := req.BuildVLLMBody(rebuiltInput)
 	if err != nil {
 		return nil, nil, err
 	}
 
 	accept := "application/json"
-	if stream {
+	if req.Stream {
 		accept = "text/event-stream"
 	}
 
@@ -149,7 +152,7 @@ func (c *Client) HandleResponses(ctx context.Context, raw map[string]json.RawMes
 	var payload []byte
 	var failed bool
 
-	if stream {
+	if req.Stream {
 		payload, failed, err = c.pipeStream(w, httpResp)
 	} else {
 		payload, failed, err = c.bufferResponse(w, httpResp)
@@ -297,29 +300,6 @@ func (c *Client) pipeStream(w http.ResponseWriter, resp *http.Response) ([]byte,
 	default:
 		return nil, false, nil
 	}
-}
-
-// buildVLLMBody clones raw, replaces input with rebuiltInput, and strips
-// proxy-only fields (previous_response_id, store) that vLLM should not see.
-func buildVLLMBody(raw map[string]json.RawMessage, rebuiltInput []json.RawMessage) ([]byte, error) {
-	out := make(map[string]json.RawMessage, len(raw)+1)
-	for k, v := range raw {
-		switch k {
-		case "previous_response_id", "store":
-			continue
-		}
-		out[k] = v
-	}
-	inputJSON, err := json.Marshal(rebuiltInput)
-	if err != nil {
-		return nil, fmt.Errorf("failed to encode input: %w", err)
-	}
-	out["input"] = json.RawMessage(inputJSON)
-	body, err := json.Marshal(out)
-	if err != nil {
-		return nil, fmt.Errorf("failed to encode vllm body: %w", err)
-	}
-	return body, nil
 }
 
 // copyHeaders copies non-hop-by-hop headers from src to dst.

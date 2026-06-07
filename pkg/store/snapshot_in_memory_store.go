@@ -21,7 +21,8 @@ type snapshotStoreEntry struct {
 // SnapshotInMemoryStore is the snapshot in-memory implementation.
 // Each turn is stored for all conversations it belongs to;
 type SnapshotInMemoryStore struct {
-	mu     sync.RWMutex
+	mu sync.RWMutex
+	// response id -> cumulative conversation history including this turn
 	turns  map[string]*snapshotStoreEntry
 	logger logr.Logger
 }
@@ -62,7 +63,7 @@ func (cs *SnapshotInMemoryStore) Save(ctx context.Context, req *common.CreateReq
 			CreatedAt: resp.CreatedAt,
 			Model:     req.Model,
 			Status:    resp.Status,
-			LatestTurn: common.LatestTurn{
+			LatestTurn: LatestTurn{
 				Input:  req.Input,
 				Output: resp.Output,
 			},
