@@ -8,6 +8,7 @@ import (
 	"errors"
 
 	"github.com/llm-d/llm-d-responses/pkg/common"
+	_ "modernc.org/sqlite"
 )
 
 // ErrNotFound is returned by a ResponseStore when no row exists for the given ID.
@@ -30,20 +31,7 @@ type Store interface {
 	Delete(ctx context.Context, id string) error
 }
 
-type LatestTurn struct {
+type Turn struct {
 	Input  []json.RawMessage
 	Output []json.RawMessage
-}
-
-// StoreEntry contains the full history of the request
-type baseStoreEntry struct {
-	ID         string
-	CreatedAt  int64
-	Model      string
-	Status     string
-	LatestTurn LatestTurn
-}
-
-func (bse *baseStoreEntry) GetLatestResponse() ([]json.RawMessage, string) {
-	return bse.LatestTurn.Output, bse.Status
 }

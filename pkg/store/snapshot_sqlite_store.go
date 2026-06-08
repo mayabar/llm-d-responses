@@ -2,46 +2,34 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 
 	"github.com/go-logr/logr"
 	"github.com/llm-d/llm-d-responses/pkg/common"
-	_ "modernc.org/sqlite"
 )
 
 var _ Store = (*SnapshotSQLiteStore)(nil)
 
-const snapshotSchema = `
-CREATE TABLE IF NOT EXISTS turns (
-	id         TEXT PRIMARY KEY,
-	created_at INTEGER NOT NULL,
-	model      TEXT NOT NULL,
-	status     TEXT NOT NULL,
-	input      BLOB NOT NULL,
-	output     BLOB NOT NULL,
-	history    BLOB NOT NULL
-);`
+var snapshotExtraColumns []string = []string{"history"}
+var snapshotExtraColumnsTypes map[string]string = map[string]string{
+	"history": "BLOB NOT NULL",
+}
 
 // SnapshotSQLiteStore is the SQLite-backed snapshot implementation.
 // Each turn stores its full cumulative conversation history so Get is a
 // single row lookup.
 type SnapshotSQLiteStore struct {
-	db     *sql.DB
-	logger logr.Logger
+	baseSQLiteStore
 }
 
 // NewSnapshotSQLiteStore opens (or creates) a SQLite database at dbPath.
 func NewSnapshotSQLiteStore(dbPath string, logger logr.Logger) (*SnapshotSQLiteStore, error) {
-	db, err := sql.Open("sqlite", dbPath)
+	base, err := newBaseSQLiteStore(dbPath, "turns", snapshotExtraColumns, snapshotExtraColumnsTypes, logger)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := db.Exec(snapshotSchema); err != nil {
-		return nil, err
-	}
-	return &SnapshotSQLiteStore{db: db, logger: logger}, nil
+	return &SnapshotSQLiteStore{baseSQLiteStore: *base}, nil
 }
 
 // Save inserts or replaces a turn. If PreviousResponseID is set, its history
@@ -76,11 +64,7 @@ func (ss *SnapshotSQLiteStore) Save(ctx context.Context, req *common.CreateReque
 		return err
 	}
 
-	_, err = ss.db.Exec(
-		`INSERT OR REPLACE INTO turns (id, created_at, model, status, input, output, history)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		resp.ID, resp.CreatedAt, req.Model, resp.Status, input, output, history,
-	)
+	err = ss.dbHelper.insert(resp.ID, resp.CreatedAt, req.Model, resp.Status, input, output, history)
 	return err
 }
 
@@ -91,26 +75,26 @@ func (ss *SnapshotSQLiteStore) Get(_ context.Context, id string) ([]json.RawMess
 		ss.logger.Info("Call SnapshotSQLiteStore.Get with empty id")
 		return nil, nil
 	}
-	row := ss.db.QueryRow(`SELECT input, output, history FROM turns WHERE id = ?`, id)
-	var inputBlob, outputBlob, historyBlob []byte
-	if err := row.Scan(&inputBlob, &outputBlob, &historyBlob); errors.Is(err, sql.ErrNoRows) {
-		ss.logger.Info("Call SnapshotSQLiteStore.Get with not-existing id", "id", id)
-		return nil, ErrNotFound
-	} else if err != nil {
+
+	// blobs order: id(0), created_at(1), model(2), status(3), input(4), output(5), history(6)
+	blobs, err := ss.dbHelper.queryById(id)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			ss.logger.Info("Call SnapshotSQLiteStore.Get with not-existing id", "id", id)
+		}
 		return nil, err
 	}
 
 	var hist, input, output []json.RawMessage
-	if err := json.Unmarshal(historyBlob, &hist); err != nil {
+	if err := json.Unmarshal(blobs[4], &input); err != nil {
 		return nil, err
 	}
-	if err := json.Unmarshal(inputBlob, &input); err != nil {
+	if err := json.Unmarshal(blobs[5], &output); err != nil {
 		return nil, err
 	}
-	if err := json.Unmarshal(outputBlob, &output); err != nil {
+	if err := json.Unmarshal(blobs[6], &hist); err != nil {
 		return nil, err
 	}
-
 	result := make([]json.RawMessage, 0, len(hist)+len(input)+len(output))
 	result = append(result, hist...)
 	result = append(result, input...)
@@ -120,36 +104,24 @@ func (ss *SnapshotSQLiteStore) Get(_ context.Context, id string) ([]json.RawMess
 
 // GetLatestResponse returns the output items and status of the given turn.
 func (ss *SnapshotSQLiteStore) GetLatestResponse(_ context.Context, id string) ([]json.RawMessage, string, error) {
-	if id == "" {
-		ss.logger.Info("Call SnapshotSQLiteStore.GetLatestResponse with empty id")
-		return nil, "", nil
-	}
-	row := ss.db.QueryRow(`SELECT output, status FROM turns WHERE id = ?`, id)
-	var outputBlob []byte
-	var status string
-	if err := row.Scan(&outputBlob, &status); errors.Is(err, sql.ErrNoRows) {
-		ss.logger.Info("Call SnapshotSQLiteStore.GetLatestResponse with unknown id", "id", id)
-		return nil, "", ErrNotFound
-	} else if err != nil {
+	// blobs order: id(0), created_at(1), model(2), status(3), input(4), output(5), history(6)
+	blobs, err := ss.dbHelper.queryById(id)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			ss.logger.Info("Call SnapshotSQLiteStore.GetLatestResponse with unknown id", "id", id)
+		}
 		return nil, "", err
 	}
+
 	var output []json.RawMessage
-	if err := json.Unmarshal(outputBlob, &output); err != nil {
+	if err := json.Unmarshal(blobs[5], &output); err != nil {
 		return nil, "", err
 	}
-	return output, status, nil
+	return output, string(blobs[3]), nil
 }
 
 // Delete removes the turn with the given ID.
 // Children are unaffected: they snapshotted this turn's history at save time.
 func (ss *SnapshotSQLiteStore) Delete(_ context.Context, id string) error {
-	res, err := ss.db.Exec(`DELETE FROM turns WHERE id = ?`, id)
-	if err != nil {
-		return err
-	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return ss.dbHelper.deleteById(id)
 }

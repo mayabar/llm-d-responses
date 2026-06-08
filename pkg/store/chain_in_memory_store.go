@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"slices"
 	"sync"
 
 	"github.com/go-logr/logr"
@@ -50,7 +49,7 @@ func (cs *ChainInMemoryStore) Save(_ context.Context, req *common.CreateRequest,
 			CreatedAt: resp.CreatedAt,
 			Model:     req.Model,
 			Status:    resp.Status,
-			LatestTurn: LatestTurn{
+			LatestTurn: Turn{
 				Input:  req.Input,
 				Output: resp.Output,
 			},
@@ -71,41 +70,22 @@ func (cs *ChainInMemoryStore) Get(_ context.Context, id string) ([]json.RawMessa
 		return nil, nil
 	}
 
+	history, err := walkChain(id, cs.fetchTurn)
+	if errors.Is(err, ErrNotFound) {
+		cs.logger.Info("Call ChainInMemoryStore.Get with not-existing id")
+	}
+	return history, err
+
+}
+
+func (cs *ChainInMemoryStore) fetchTurn(id string) (*chainStoreEntry, error) {
 	cs.mu.RLock()
 	defer cs.mu.RUnlock()
-
-	_, ok := cs.turns[id]
+	t, ok := cs.turns[id]
 	if !ok {
-		cs.logger.Info("Call ChainInMemoryStore.Get with not-existing id")
 		return nil, ErrNotFound
 	}
-
-	var history []json.RawMessage = make([]json.RawMessage, 0)
-	currRespID := id
-	// Walk newest -> oldest, collecting refs.
-	for {
-		if currRespID == "" {
-			// Reached the root of the conversation.
-			break
-		}
-		turn, ok := cs.turns[currRespID]
-		if !ok {
-			// broken chain: missing ancestor referenced by PreviousResponseID
-			return nil, ErrBrokenChain
-		}
-		// add output first so it's oldest-first in the final concatenation
-		history = append(history, turn.LatestTurn.Output...)
-		history = append(history, turn.LatestTurn.Input...)
-
-		currRespID = turn.previousResponseID
-	}
-
-	// reverse the history to be oldest-first (input then output for each turn)
-	// since we walked newest -> oldest above
-	slices.Reverse(history)
-
-	return history, nil
-
+	return t, nil
 }
 
 // GetLatestResponse returns the output items and status of the given turn.

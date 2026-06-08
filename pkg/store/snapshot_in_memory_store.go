@@ -63,7 +63,7 @@ func (cs *SnapshotInMemoryStore) Save(ctx context.Context, req *common.CreateReq
 			CreatedAt: resp.CreatedAt,
 			Model:     req.Model,
 			Status:    resp.Status,
-			LatestTurn: LatestTurn{
+			LatestTurn: Turn{
 				Input:  req.Input,
 				Output: resp.Output,
 			},
