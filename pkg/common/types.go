@@ -107,6 +107,16 @@ func (c *CreateResponse) UnmarshalJSON(b []byte) error {
 			return fmt.Errorf("Failed to parse id: %w", err)
 		}
 	}
+	if v, ok := raw["created_at"]; ok {
+		if err := json.Unmarshal(v, &c.CreatedAt); err != nil {
+			return fmt.Errorf("Failed to parse created_at: %w", err)
+		}
+	}
+	if v, ok := raw["status"]; ok {
+		if err := json.Unmarshal(v, &c.Status); err != nil {
+			return fmt.Errorf("Failed to parse status: %w", err)
+		}
+	}
 	if v, ok := raw["output"]; ok {
 		var arr []json.RawMessage
 		if err := json.Unmarshal(v, &arr); err != nil {
